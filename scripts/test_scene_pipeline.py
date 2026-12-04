@@ -949,5 +949,165 @@ class PublishReviewTest(Fixture):
         self.assertEqual(self.creative()[0], 1)
 
 
+class FixesReviewTest(Fixture):
+    """One test for each hole the third review of 4 Dec 2026 found."""
+
+    PROMPT = "prompts/01_mara.txt"
+    ROW = 'Mara: "Is it done yet?" — dry, quick.'
+    LAUGH = "6.0–8.0 she laughs through her nose"
+
+    def extras(self):
+        """A second person and a second place, each with files of their own."""
+        for name in ("cast/tom_1.jpg", "cast/tom_2.jpg", "characters/tom.md"):
+            self.write(name, "tom: " + name)
+        image(os.path.join(self.root, "sheets", "tom.png"), "2400x800")
+        image(os.path.join(self.root, "sheets", "tom_2.4x1.png"), "2400x1000")
+        image(os.path.join(self.root, "plates", "hall.png"), "1280x720")
+        self.manifest["characters"].append({
+            "id": "tom", "name": "Tom", "role": "the neighbour, about 60", "photos": ["cast/tom_1.jpg", "cast/tom_2.jpg"],
+            "rights": "team member, agreed in writing", "bible": "characters/tom.md", "identifying_details": ["a grey moustache", "a red scarf"],
+            "sheet": "sheets/tom.png", "sheet_padded": "sheets/tom_2.4x1.png"})
+        self.manifest["locations"].append({"id": "hall", "description": "a narrow hall with a coat rack", "plate": "plates/hall.png",
+                                           "light": "overcast", "plate_matches_light": True})
+
+    def goes_stale(self, gate, what, change):
+        self.save()
+        self.assertEqual(self.status("--require", gate)[0], 0, what)
+        self.raw(change)
+        status, output = self.status("--require", gate)
+        self.assertEqual(status, 1, f"{what}: {output}")
+        self.assertIn(f"gate '{gate}' is not passed: a file changed after the approval was recorded", output, what)
+
+    def prompts(self):
+        self.save()
+        status, output = self.status("--require", "prompts")
+        self.assertNotIn("Traceback", output)
+        return status, output
+
+    def test_giving_one_person_anothers_sheet_or_one_place_anothers_plate_reopens_the_gate(self):
+        self.extras()
+
+        def swap(key, field):
+            def change(data):
+                first, second = data[key][0], data[key][1]
+                first[field], second[field] = second[field], first[field]
+            return change
+
+        self.goes_stale("sheets", "padded sheets swapped", swap("characters", "sheet_padded"))
+        self.goes_stale("sheets", "sheets swapped", swap("characters", "sheet"))
+        self.goes_stale("plates", "plates swapped", swap("locations", "plate"))
+        self.goes_stale("casting", "bibles swapped", swap("characters", "bible"))
+        self.goes_stale("casting", "photos swapped", swap("characters", "photos"))
+
+    def test_the_decisions_a_gate_rests_on_are_part_of_its_approval(self):
+        self.extras()
+        cases = [
+            ("brief", "the title", lambda d: d.update(title="Another film")),
+            ("casting", "the identifying details", lambda d: d["characters"][0].update(identifying_details=["short red hair", "a green wool jumper"])),
+            ("casting", "the rights note", lambda d: d["characters"][0].update(rights="found on a social network, nobody asked")),
+            ("casting", "the order of the photos", lambda d: d["characters"][0].update(photos=["cast/mara_2.jpg", "cast/mara_1.jpg"])),
+            ("plates", "an exception in place of a matching plate", lambda d: d["locations"][0].update(plate_matches_light=False, light_exception="accepted for a first draft")),
+            ("plates", "an exception note", lambda d: d["locations"][0].update(light_exception="accepted for a first draft")),
+            ("plates", "a reason to work without plates", lambda d: d.update(no_plates_reason="the room is written in the prompt")),
+            ("prompts", "a scene's own look file", lambda d: d["scenes"][0].update(look="look.txt")),
+        ]
+        for gate, what, change in cases:
+            self.goes_stale(gate, what, change)
+
+    def test_claiming_after_the_approval_that_a_plate_matches_its_light_reopens_the_gate(self):
+        # Approved with an exception on record; afterwards the manifest is changed to say the plate matches.
+        self.manifest["locations"][0].update(plate_matches_light=False, light_exception="accepted for a first draft")
+        self.goes_stale("plates", "the flag alone", lambda d: d["locations"][0].update(plate_matches_light=True))
+
+    def test_a_spoken_line_with_no_speaker_before_it_is_refused(self):
+        extra = SCENE.replace(self.ROW, self.ROW + '\nThen she adds "Buy now!" — loud.').replace(self.LAUGH, '6.0–8.0 she says: "Buy now!" and laughs through her nose')
+        self.write(self.PROMPT, extra)
+        status, output = self.prompts()
+        self.assertEqual(status, 1, output)
+        self.assertIn("the DIALOGUE block does not hold the approved script", output)
+        # Even when the script has the line, a row without a speaker does not carry it.
+        self.manifest["scenes"][0]["lines"].append({"speaker": "Mara", "text": "Buy now!"})
+        status, output = self.prompts()
+        self.assertEqual(status, 1, output)
+        self.assertIn("the DIALOGUE block does not hold the approved script", output)
+        self.write(self.PROMPT, extra.replace("Then she adds", "Mara:"))
+        self.assertEqual(self.prompts()[0], 0)
+
+    def test_two_speakers_on_one_row_are_told_apart(self):
+        two = SCENE.replace(self.ROW, 'Mara: "Is it done yet?" Tom (off-screen, next door): "Not yet."').replace(self.LAUGH, '6.0–8.0 a voice answers: "Not yet." and she laughs through her nose')
+        self.write(self.PROMPT, two)
+        self.manifest["scenes"][0]["lines"] = [{"speaker": "Mara", "text": "Is it done yet?"}, {"speaker": "Mara", "text": "Not yet."}]
+        status, output = self.prompts()
+        self.assertEqual(status, 1, output)
+        self.assertIn("the DIALOGUE block does not hold the approved script", output)
+        self.manifest["scenes"][0]["lines"][1]["speaker"] = "Tom"
+        self.assertEqual(self.prompts()[0], 0)
+
+    def test_ordinary_ways_of_writing_a_speaker_are_accepted(self):
+        rows = ('- Mara: "Is it done yet?"', '1. Mara: "Is it done yet?"', 'Mara, whispering: "Is it done yet?"', 'Mara — softly: "Is it done yet?"',
+                'Mara (at the table (pine), tired; note: quiet): "Is it done yet?" — dry.', 'MARA: “Is it done yet?”')
+        for row in rows:
+            self.write(self.PROMPT, SCENE.replace(self.ROW, row))
+            status, output = self.prompts()
+            self.assertEqual(status, 0, f"{row}: {output}")
+        self.manifest["scenes"][0]["lines"] = [{"speaker": "Mara (the cook)", "text": "Is it done yet?"}]
+        self.write(self.PROMPT, SCENE)
+        self.assertEqual(self.prompts()[0], 0)
+
+    def test_a_malformed_manifest_gets_messages_not_tracebacks(self):
+        def check(what):
+            status, output = self.status("--require", "prompts")
+            self.assertEqual(status, 1, f"{what}: {output}")
+            self.assertNotIn("Traceback", output, what)
+            status, output = self.job("upload")
+            self.assertEqual(status, 1, f"{what}: {output}")
+            self.assertNotIn("Traceback", output, what)
+
+        for key in ("scenes", "characters", "locations"):
+            for value in (None, 5, "x", [None, 7]):
+                self.save()
+                self.raw(lambda data: data.__setitem__(key, value))
+                check(f"{key} = {value!r}")
+        for key in ("photos", "identifying_details"):
+            self.save()
+            self.raw(lambda data: data["characters"][0].__setitem__(key, None))
+            check(f"{key} = None")
+        self.write("film.json", "[]")
+        check("the manifest is a list")
+        self.assertEqual(self.calls(), [])
+
+    def test_an_approval_can_be_recorded_over_a_broken_approvals_entry(self):
+        for broken in (None, [], "yes"):
+            self.manifest["approvals"] = broken
+            self.write("film.json", json.dumps(self.manifest, indent=1))
+            status, output = script("film.py", "approve", self.film, "brief", "--by", "the owner, 4 Dec: 'the brief is right'")
+            self.assertEqual(status, 0, f"{broken!r}: {output}")
+            self.assertNotIn("Traceback", output)
+            self.assertEqual(self.status("--require", "brief")[0], 0)
+
+    def test_an_approval_needs_who_when_and_their_words(self):
+        self.manifest["approvals"]["creative"] = ""
+        self.save()
+        for by in ("ok", "   yes    ", ""):
+            status, output = script("film.py", "approve", self.film, "creative", "--by", by)
+            self.assertEqual(status, 1, output)
+            self.assertIn("Record who approved, when, and their words.", output)
+        self.assertEqual(self.status("--require", "creative")[0], 1)
+
+    def test_every_person_place_and_scene_needs_its_own_id(self):
+        self.manifest["scenes"].append(dict(self.manifest["scenes"][0]))
+        self.save()
+        status, output = self.status("--require", "creative")
+        self.assertEqual(status, 1, output)
+        self.assertIn("scenes: an id is used twice", output)
+        for bad in (None, 7, "", "../x"):
+            self.manifest["scenes"][1]["id"] = bad
+            self.save()
+            status, output = self.status("--scene", "mara", "--require", "creative")
+            self.assertEqual(status, 1, f"{bad!r}: {output}")
+            self.assertIn('scenes: every entry needs an "id"', output)
+            self.assertNotIn("Traceback", output)
+
+
 if __name__ == "__main__":
     unittest.main()

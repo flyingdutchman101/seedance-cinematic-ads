@@ -31,6 +31,7 @@ A scene with one continuous shot uses `THE TAKE · 0.0–N s · ...` in place of
 ## Speech
 
 - **The line appears twice, exactly:** once in a segment at the moment it is spoken, once under DIALOGUE.
+- **One speaker per DIALOGUE row, in this form:** `Name (who and where, if unseen): "the line" — how it is said`. The name before the colon must be the speaker of the approved script. A quoted line with no name and colon directly before it belongs to nobody and is refused.
 - **Only dialogue is in quotes.** A stress note written as a quoted word was spoken aloud (F16). Write "the stress falls on her last two words".
 - **Speech starts 0.5 to 1 second later than written** (F18). Put the body where it must be while speaking, and write "Her mouth stays closed until the first word."
 - **Allow time.** Above about 4.5 spoken words a second the line spills into the next action; the linter warns.

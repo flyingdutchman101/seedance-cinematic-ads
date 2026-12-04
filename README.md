@@ -25,7 +25,7 @@ The model is not repeatable: the same prompt gives a different take each time, a
 The scripts enforce:
 
 - nothing is uploaded, quoted or sent before the gates in front of it pass;
-- a gate passes only with its checks green and the user's approval recorded by `film.py approve`, which fingerprints what was approved: the gate reopens when that changes, and words typed into the manifest by hand do not count;
+- a gate passes only with its checks green and the user's approval recorded by `film.py approve`, which fingerprints what was approved (the files, which file belongs to whom, and the decisions written in the manifest): the gate reopens when any of that changes, and words typed into the manifest by hand do not count;
 - a prompt must hold the approved script and cut plan word for word, the film's look block, and each character's identifying details;
 - a take is sent once, with the quoted amount as its spending cap, and only on an approval bound to that exact prompt, those reference files and those settings;
 - the next take is not sent until the last one is collected and reviewed.
@@ -56,7 +56,7 @@ python scripts/test_scene_pipeline.py
 
 ## How much of this is tested
 
-- **The scripts:** 90 tests, and a mutation check (`python dev/mutation_check.py`) that weakens 89 guards one at a time in temporary copies; the tests caught all 89. Two independent reviews: the first covered the job driver, the gates and the linter, the second the creative gate and the approvals. Every finding was fixed with a test. The fixes made after the second review were checked by the tests and the mutation run, not by a third review.
+- **The scripts:** 100 tests, and a mutation check (`python dev/mutation_check.py`) that weakens 106 guards one at a time in temporary copies; the tests catch all 106. Three independent reviews: the first covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. The fixes made after the third review were checked by the tests and the mutation run, not by a fourth review.
 - **Known gaps in the checks:** a number written in digits counts as one spoken word; an open claim is only recognised in square brackets; nothing compares a clip's speech with the script.
 - **The process:** used end to end once, for seven five-second lighting drafts. The creative stage has not yet been used to start a film from a bare request.
 - **The lighting styles:** each generated once, at 480p and without a location plate. Two came out as written, three partly, one flat as described, one failed on its dark room. Details are in [references/lighting-styles.md](references/lighting-styles.md).

@@ -132,16 +132,41 @@ def dialogue_lines(text: str) -> list[str]:
     return quoted(found.text) if found else []
 
 
+def _without_brackets(text: str) -> str:
+    previous = None
+    while previous != text:                         # nested notes too
+        previous, text = text, re.sub(r"\([^()]*\)", " ", text)
+    return text
+
+
+def speaker_name(label) -> str:
+    """A speaker label as a bare name in lower case: no bracketed note, no list marker, nothing after a
+    comma or a spaced dash. "Tom (off-screen, 30s)", "- Tom" and "Tom, quietly" are all "tom"."""
+    text = _without_brackets(label) if isinstance(label, str) else ""
+    text = re.split(r"[.;…!?|]", text)[-1]           # a note that ended before the name began
+    text = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", text)
+    text = re.split(r"\s[—–-]\s|,", text)[0]
+    return " ".join(text.split()).casefold()
+
+
 def dialogue_script(text: str) -> list[tuple[str, str]]:
-    """(speaker, line) for every spoken line of the DIALOGUE block. The speaker is the name before the
-    colon, without a bracketed note, in lower case; it holds for every quoted line on that row."""
+    """(speaker, line) for EVERY quoted string of the DIALOGUE block, in order. The speaker is the label
+    that ends in a colon directly before the quote. A further quote on the same row with no label of its
+    own belongs to the same speaker. A quote with no label before it on its row gets the speaker "",
+    which no approved line has, so it can never pass as approved."""
     found = block(text, "DIALOGUE")
     out: list[tuple[str, str]] = []
-    if found:
-        for row in found.text.split("\n"):
-            head = re.match(r"\s*([^:(\"“]+?)\s*(?:\([^)]*\))?\s*:", row)
-            if head:
-                out += [(head.group(1).strip().casefold(), line) for line in quoted(row[head.end():])]
+    if not found:
+        return out
+    for row in found.text.split("\n"):
+        speaker, at = "", 0
+        for match in QUOTED.finditer(row):
+            label = re.search(r"([^:]*):\s*$", _without_brackets(row[at:match.start()]))
+            if label:
+                speaker = speaker_name(label.group(1))
+            line = next((part for part in match.groups() if part), "").strip()
+            out.append((speaker, line))
+            at = match.end()
     return out
 
 

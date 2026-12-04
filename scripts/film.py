@@ -56,6 +56,17 @@ def words_of(value) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def objects(data, key: str) -> list[dict]:
+    """The objects under a manifest key; an empty list when the key holds anything but a list."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def strings(value) -> list[str]:
+    """A manifest value as a list of strings; anything else in it, or instead of it, is left out."""
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
 def refs_of(scene: dict) -> list[str]:
     """The references of a scene, or an empty list when the manifest holds something else there."""
     value = scene.get("references")
@@ -68,6 +79,8 @@ class Film:
         self.root = os.path.dirname(self.path)
         with open(self.path, encoding="utf-8-sig") as handle:
             self.data = json.load(handle)
+        if not isinstance(self.data, dict):
+            self.data = {}          # every gate then reports what is missing
 
     def file(self, relative) -> str | None:
         """The full path of a file named in the manifest, or None when it is not a path inside the film folder."""
@@ -85,7 +98,7 @@ class Film:
         return bool(full) and os.path.isfile(full)
 
     def _find(self, key: str, ident: str) -> dict | None:
-        return next((c for c in self.data.get(key, []) if isinstance(c, dict) and c.get("id") == ident), None)
+        return next((c for c in objects(self.data, key) if c.get("id") == ident), None)
 
     def character(self, ident: str) -> dict | None:
         return self._find("characters", ident)
@@ -136,8 +149,10 @@ class Film:
         return out
 
     def takes(self, scene_id: str) -> list[tuple[int, str]]:
+        if not isinstance(scene_id, str) or not IDENT.match(scene_id):
+            return []
         folder = os.path.join(self.root, "runs", scene_id)
-        if not IDENT.match(str(scene_id)) or not os.path.isdir(folder):
+        if not os.path.isdir(folder):
             return []
         found = []
         for name in os.listdir(folder):
@@ -203,7 +218,7 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
     """What stops each gate from passing, from the files alone. An empty list is a pass."""
     data = film.data
     out: dict[str, list[str]] = {gate: [] for gate in GATES}
-    listed = lambda key: [c for c in data.get(key, []) if isinstance(c, dict)] if isinstance(data.get(key), list) else []  # noqa: E731
+    listed = lambda key: objects(data, key)  # noqa: E731
     scenes = listed("scenes")
     if scene_id is not None:
         scenes = [s for s in scenes if s.get("id") == scene_id]
@@ -246,6 +261,12 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             out["creative"].append(f'{where}: the location has no "description"')
         if loc.get("light") not in STYLES:
             out["creative"].append(f"{where}: name the lighting style of this location in \"light\": one of {', '.join(STYLES)}")
+    for key in ("characters", "locations", "scenes"):
+        ids = [item.get("id") for item in listed(key)]
+        if any(not isinstance(i, str) or not IDENT.match(i) for i in ids):
+            out["creative"].append(f'{key}: every entry needs an "id" of letters, digits, "_" and "-"')
+        elif len(set(ids)) != len(ids):
+            out["creative"].append(f"{key}: an id is used twice")
     for s in listed("scenes"):
         sid = s.get("id", "?")
         seconds = s.get("seconds")
@@ -285,14 +306,14 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
         who = c.get("id", "?")
         if not IDENT.match(str(who)):
             out["casting"].append(f'{who}: an id may hold only letters, digits, "_" and "-"')
-        photos = {film.file(p) for p in c.get("photos", []) if film.exists(p)}
+        photos = {film.file(p) for p in strings(c.get("photos")) if film.exists(p)}
         if len(photos) < 2:
             out["casting"].append(f"{who}: needs at least two different real photos of one person on disk; found {len(photos)}")
         if len(str(c.get("rights", "")).strip()) < 10:
             out["casting"].append(f"{who}: no rights note for the photos")
         if not film.exists(c.get("bible")):
             out["casting"].append(f"{who}: the character bible file is missing")
-        details = [d for d in c.get("identifying_details", []) if str(d).strip()]
+        details = [d for d in strings(c.get("identifying_details")) if d.strip()]
         if len(details) != 2:
             out["casting"].append(f"{who}: name exactly two identifying details; found {len(details)}")
 
@@ -370,7 +391,7 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
         # The script and the cut plan approved at the creative gate are what the prompt must hold.
         approved = None
         if isinstance(s.get("lines"), list):
-            approved = [(words_of(item.get("speaker")).casefold(), words_of(item.get("text"))) for item in s["lines"] if isinstance(item, dict)]
+            approved = [(scenefile.speaker_name(words_of(item.get("speaker"))), words_of(item.get("text"))) for item in s["lines"] if isinstance(item, dict)]
         if approved is None or scenefile.dialogue_script(text) != approved:
             out["prompts"].append(f"{sid}: the DIALOGUE block does not hold the approved script, speaker by speaker and line for line; "
                                   f"approved: {[f'{who}: {line}' for who, line in approved or []]}")
@@ -388,7 +409,7 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             if found is None:
                 out["prompts"].append(f"{sid}: the reference {ref!r} is not in the manifest")
             elif kind == "character":
-                for detail in found.get("identifying_details", []):
+                for detail in strings(found.get("identifying_details")):
                     if str(detail).strip() and str(detail) not in line:
                         out["prompts"].append(f'{sid}: the identifying detail "{detail}" of {ident} is not in the @Image{number} line word for word')
             elif "location reference" not in line.lower():
@@ -396,45 +417,57 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
     return out
 
 
-def gate_files(film: Film, gate: str) -> list[str]:
-    """The files a gate's approval covers."""
-    data, names = film.data, []
-    chars = [c for c in data.get("characters", []) if isinstance(c, dict)]
-    if gate == "brief":
-        names = [data.get("brief")]
-    elif gate == "creative":
-        names = [data.get("creative")]
-    elif gate == "casting":
-        names = [p for c in chars for p in [*c.get("photos", []), c.get("bible")]]
-    elif gate == "sheets":
-        names = [p for c in chars for p in (c.get("sheet"), c.get("sheet_padded"))]
-    elif gate == "plates":
-        names = [loc.get("plate") for loc in data.get("locations", []) if isinstance(loc, dict)]
-    elif gate == "prompts":
-        scenes = [s for s in data.get("scenes", []) if isinstance(s, dict)]
-        names = [data.get("look")] + [p for s in scenes for p in (s.get("prompt"), s.get("look"))]
-    return sorted({full for full in (film.file(n) for n in names) if full and os.path.isfile(full)})
-
-
 def creative_fields(film: Film) -> dict:
     """What the creative approval covers besides its file: the decisions written in the manifest."""
     data = film.data
-    pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in data.get(key, []) if isinstance(c, dict)] if isinstance(data.get(key), list) else []  # noqa: E731
+    pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in objects(data, key)]  # noqa: E731
     return {"idea": data.get("idea"), "style": data.get("style"), "style_reason": data.get("style_reason"),
             "characters": pick("characters", ("id", "name", "role")),
             "locations": pick("locations", ("id", "description", "light")),
             "scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}
 
 
+def gate_covers(film: Film, gate: str) -> tuple[dict, list[str]]:
+    """What an approval of the gate covers: the manifest fields the gate decides on, and the files.
+    The fields say which file belongs to which person, place or scene, so giving one person another's
+    sheet is a change even though no file changed."""
+    data = film.data
+    pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in objects(data, key)]  # noqa: E731
+    chars, fields, files = objects(data, "characters"), {}, []
+    if gate == "brief":
+        fields, files = {"title": data.get("title"), "code": data.get("code"), "brief": data.get("brief")}, [data.get("brief")]
+    elif gate == "creative":
+        fields, files = creative_fields(film), [data.get("creative")]
+    elif gate == "casting":
+        fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}
+        files = [p for c in chars for p in [*strings(c.get("photos")), c.get("bible")]]
+    elif gate == "sheets":
+        fields = {"characters": pick("characters", ("id", "sheet", "sheet_padded"))}
+        files = [p for c in chars for p in (c.get("sheet"), c.get("sheet_padded"))]
+    elif gate == "plates":
+        fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}
+        files = [loc.get("plate") for loc in objects(data, "locations")]
+    elif gate == "prompts":
+        fields = {"look": data.get("look"), "scenes": pick("scenes", ("id", "prompt", "look", "references"))}
+        files = [data.get("look")] + [p for s in objects(data, "scenes") for p in (s.get("prompt"), s.get("look"))]
+    return fields, sorted({full for full in (film.file(n) for n in files) if full and os.path.isfile(full)})
+
+
 def files_fingerprint(film: Film, gate: str) -> str:
+    """One hash over everything `gate_covers` returns. Each part is written with its length, so two
+    different sets of parts cannot run together into the same bytes."""
+    fields, files = gate_covers(film, gate)
     digest = hashlib.sha256()
-    if gate == "creative":
-        digest.update(json.dumps(creative_fields(film), sort_keys=True, ensure_ascii=False).encode("utf-8"))
-    for path in gate_files(film, gate):
-        digest.update(os.path.relpath(path, film.root).replace("\\", "/").encode("utf-8"))
+
+    def part(raw: bytes) -> None:
+        digest.update(len(raw).to_bytes(8, "big"))
+        digest.update(raw)
+
+    part(json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+    for path in files:
+        part(os.path.relpath(path, film.root).replace("\\", "/").encode("utf-8"))
         with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
+            part(hashlib.sha256(handle.read()).digest())
     return digest.hexdigest()
 
 
@@ -463,8 +496,8 @@ def first_blocked(film: Film, require: str, scene_id: str | None = None) -> str 
 
 def lint_warnings(film: Film, scene_id: str | None = None) -> list[str]:
     out = []
-    for s in film.data.get("scenes", []):
-        if not isinstance(s, dict) or (scene_id is not None and s.get("id") != scene_id):
+    for s in objects(film.data, "scenes"):
+        if scene_id is not None and s.get("id") != scene_id:
             continue
         path, look_path = film.file(s.get("prompt")), film.look_file(s)
         if not path or not os.path.isfile(path):
@@ -497,8 +530,8 @@ def cmd_status(args) -> int:
             print(f"    - {line}")
     print("\nTakes:")
     any_take = False
-    for s in film.data.get("scenes", []):
-        if not isinstance(s, dict) or (args.scene and s.get("id") != args.scene):
+    for s in objects(film.data, "scenes"):
+        if args.scene and s.get("id") != args.scene:
             continue
         for number, folder in film.takes(s.get("id", "")):
             any_take = True
@@ -533,7 +566,9 @@ def cmd_approve(args) -> int:
         for line in found[args.gate]:
             print(f"    - {line}")
         return 1
-    film.data.setdefault("approvals", {})[args.gate] = {
+    if not isinstance(film.data.get("approvals"), dict):
+        film.data["approvals"] = {}          # whatever was there held no approval
+    film.data["approvals"][args.gate] = {
         "by": args.by.strip(), "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "files": files_fingerprint(film, args.gate)}
     with open(film.path, "w", encoding="utf-8", newline="\n") as handle:

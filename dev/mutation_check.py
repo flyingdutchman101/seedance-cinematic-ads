@@ -20,6 +20,8 @@ import tempfile
 SKILL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 J, G, L, S = "scene_job.py", "film.py", "lint_prompt.py", "scenefile.py"
 FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}'
+PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}'
+CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
 M = [
  # ---- the job driver ----
  ("J01 send without an approval", J, 'raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")', "pass"),
@@ -64,7 +66,7 @@ M = [
  ("G15 changed files keep their approval", G, "recorded is not None and recorded != files_fingerprint(film, gate):", "False:"),
  ("G16 bad ids accepted", G, "        if not IDENT.match(str(sid)):\n", "        if False:\n"),
  ("G17 approve out of order", G, "        if not passed_before[gate]:\n", "        if False:\n"),
- ("G18 the same photo counts twice", G, 'photos = {film.file(p) for p in c.get("photos", []) if film.exists(p)}', 'photos = [p for p in c.get("photos", []) if film.exists(p)]'),
+ ("G18 the same photo counts twice", G, 'photos = {film.file(p) for p in strings(c.get("photos")) if film.exists(p)}', 'photos = [p for p in strings(c.get("photos")) if film.exists(p)]'),
  ("G19 an approval typed by hand counts", G, '        return ""\n\n    def approved_files',
   '        return words_of(value.get("by")) if isinstance(value, dict) else words_of(value)\n\n    def approved_files'),
  ("G20 approve while an earlier approval is stale", G, "passed_before = {gate: passed for gate, passed, _, _ in gate_report(film)}",
@@ -74,7 +76,24 @@ M = [
   '    for s in scenes:\n        sid = s.get("id", "?")\n        seconds = s.get("seconds")'),
  ("G23 a one-letter slot passes", S, 'SLOT = re.compile(r"<[^<>\\n]+>")', 'SLOT = re.compile(r"<[^<>\\n]{2,}>")'),
  ("G24 references that are not a list pass", G, 'if not isinstance(s.get("references"), list) or not all(isinstance(ref, str) for ref in s["references"]):', "if False:"),
- ("G25 the creative file is not covered by its approval", G, '    elif gate == "creative":\n        names = [data.get("creative")]', '    elif gate == "creative":\n        names = []'),
+ ("G25 the creative file is not covered by its approval", G, 'fields, files = creative_fields(film), [data.get("creative")]', "fields, files = creative_fields(film), []"),
+ ("G27 whose sheet is whose is not covered", G, 'fields = {"characters": pick("characters", ("id", "sheet", "sheet_padded"))}', "fields = {}"),
+ ("G28 the plate decisions are not covered", G, PLATES, "fields = {}"),
+ ("G29 the casting decisions are not covered", G, CASTING, "fields = {}"),
+ ("G30 which prompt and look belong to which scene is not covered", G, 'fields = {"look": data.get("look"), "scenes": pick("scenes", ("id", "prompt", "look", "references"))}', "fields = {}"),
+ ("G31 the title is not covered", G, '{"title": data.get("title"), "code": data.get("code"), "brief": data.get("brief")}, [data.get("brief")]', '{}, [data.get("brief")]'),
+ ("G32 a quote with no speaker is left out", S, "            out.append((speaker, line))", "            if speaker:\n                out.append((speaker, line))"),
+ ("G33 a second speaker on a row is ignored", S, "            if label:\n                speaker = speaker_name(label.group(1))", "            if label and not speaker:\n                speaker = speaker_name(label.group(1))"),
+ ("G34 an approval with no words is recorded", G, '    if len(args.by.strip()) < 10:\n', "    if False:\n"),
+ ("G35 an id used twice passes", G, "        elif len(set(ids)) != len(ids):", "        elif False:"),
+ ("G36 a missing or bad id passes", G, "        if any(not isinstance(i, str) or not IDENT.match(i) for i in ids):", "        if False:"),
+ ("G37 a note in the script's speaker breaks the match", G, 'scenefile.speaker_name(words_of(item.get("speaker")))', 'words_of(item.get("speaker")).casefold()'),
+ ("G38 a flipped plate flag is not covered", G, PLATES, PLATES.replace('"plate_matches_light", ', "")),
+ ("G39 an exception note is not covered", G, PLATES, PLATES.replace(', "light_exception"', "")),
+ ("G40 the reason to work without plates is not covered", G, PLATES, PLATES.replace('"no_plates_reason": data.get("no_plates_reason")', '"x": 0')),
+ ("G41 the identifying details are not covered", G, CASTING, CASTING.replace(', "identifying_details"', "")),
+ ("G42 the rights note is not covered", G, CASTING, CASTING.replace('"rights", ', "")),
+ ("G43 a broken approvals entry crashes approve", G, '    if not isinstance(film.data.get("approvals"), dict):\n', "    if False:\n"),
  ("G26 a missing creative file passes", G, 'out["creative"].append("the creative file is missing")', "pass"),
  # ---- the creative gate ----
  ("C01 a missing idea passes", G, 'for key, least in (("idea", 20), ("style", 10), ("style_reason", 20)):', "for key, least in ():"),
@@ -83,7 +102,7 @@ M = [
  ("C04 a claim in the script passes", G, r'if re.search(r"\[\s*claim\b", item["text"], re.I):', "if False:"),
  ("C05 the prompt may change the script", G, "if approved is None or scenefile.dialogue_script(text) != approved:", "if False:"),
  ("C06 the prompt may change the cut plan", G, "if planned is None or planned != scenefile.cut_times(text):", "if False:"),
- ("C07 changed decisions keep their approval", G, 'digest.update(json.dumps(creative_fields(film), sort_keys=True, ensure_ascii=False).encode("utf-8"))', "pass"),
+ ("C07 changed decisions keep their approval", G, 'fields, files = creative_fields(film), [data.get("creative")]', 'fields, files = {}, [data.get("creative")]'),
  ("C08 a length of any size passes", G, "whole = type(seconds) is int and 4 <= seconds <= 30", "whole = type(seconds) is int"),
  ("C09 a length that is not a whole number passes", G, "whole = type(seconds) is int and 4 <= seconds <= 30", "whole = isinstance(seconds, (int, float)) and 4 <= seconds <= 30"),
  ("C10 a character without a role passes", G, 'if not words_of(c.get("role")):', "if False:"),

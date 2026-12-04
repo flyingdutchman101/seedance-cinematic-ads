@@ -120,9 +120,7 @@ def closed(folder: str) -> bool:
 def waiting_for_review(movie) -> list[str]:
     """Takes that were sent and are not yet collected and reviewed. The next paid take waits for them."""
     out = []
-    for item in movie.data.get("scenes", []):
-        if not isinstance(item, dict):
-            continue
+    for item in gates.objects(movie.data, "scenes"):
         for number, folder in movie.takes(item.get("id", "")):
             if not closed(folder):
                 continue
