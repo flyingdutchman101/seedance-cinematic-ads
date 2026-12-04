@@ -1,0 +1,198 @@
+"""Mutation check for the skill's scripts: weaken one guard at a time and see whether the tests notice.
+
+    python dev/mutation_check.py [PREFIX] [--workers N]
+
+It never changes the skill itself: it copies the skill into temporary folders and rewrites the copies.
+Each mutant is one exact replacement in one script; the pipeline tests then run on that copy and stop at
+the first failure. A mutant is CAUGHT when a test fails, SURVIVED when every test still passes, and a
+SETUP ERROR when its search text is no longer in the script exactly once (then the list below is out of
+date, and the mutant says nothing about the tests). PREFIX runs only the mutants whose name starts with it.
+Exit code 0 only when every mutant was caught.
+"""
+import concurrent.futures
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SKILL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+J, G, L, S = "scene_job.py", "film.py", "lint_prompt.py", "scenefile.py"
+FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}'
+M = [
+ # ---- the job driver ----
+ ("J01 send without an approval", J, 'raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")', "pass"),
+ ("J02 approval not bound to the quote", J, 'if approval.get("fingerprint") != quote["fingerprint"] or approval.get("units") != quote["units"]:', "if False:"),
+ ("J03 a changed prompt is still sent", J, 'if quote.get("fingerprint") != fingerprint(body, refs, quote.get("settings", {}), scene["seconds"]):', "if False:"),
+ ("J04 resend after job.json", J, 'raise Stop(f"Take {args.take} was already sent (job.json exists). Nothing was sent now.")', "pass"),
+ ("J05 the claim is not exclusive", J, "os.O_CREAT | os.O_EXCL | os.O_WRONLY", "os.O_CREAT | os.O_WRONLY"),
+ ("J06 quote before the prompts gate", J, 'raise Stop(f"No quote: {blocked}")', "pass"),
+ ("J07 upload before the plates gate", J, 'raise Stop(f"Nothing uploaded: {blocked}")', "pass"),
+ ("J08 send ignores the gates", J, 'raise Stop(f"Not sent: {blocked}")', "pass"),
+ ("J09 a new quote keeps the old approval", J, "            os.remove(os.path.join(folder, stale))", "            pass"),
+ ("J10 every failure counts as not sent", J, 'if answer.get("code") in NOT_SENT:', "if True:"),
+ ("J11 cap ten times the quote", J, "return str(Decimal(str(units)).quantize(", "return str((Decimal(str(units)) * 10).quantize("),
+ ("J12 a stale reference is accepted", J, "        if not entry:\n", "        if False:\n"),
+ ("J13 the quote's age is not checked", J, ".total_seconds() > QUOTE_MINUTES * 60:", ".total_seconds() > 10 ** 12:"),
+ ("J14 cap rounded to nearest", J, "rounding=ROUND_CEILING", 'rounding="ROUND_HALF_EVEN"'),
+ ("J15 references left out of the fingerprint", J, "[list(r) for r in references]", "[]"),
+ ("J16 no answer counts as not sent", J, 'NOT_SENT = {"KREA_LOGIN_REQUIRED"', 'NOT_SENT = {"", "KREA_LOGIN_REQUIRED"'),
+ ("J17 approve on a sent take", J, 'raise Stop("This take was already sent, or a send of it was started. A new take needs a new quote.")', "pass"),
+ ("J18 a clip address that is not https is fetched", J, 'if urllib.parse.urlparse(str(url)).scheme != "https":', "if False:"),
+ ("J19 an unaffordable quote is accepted", J, ' or quote.get("affordable") is not True:', ":"),
+ ("J20 the next take is sent before the review", J, "        if pending:\n", "        if False:\n"),
+ ("J21 a quote lands on a sent take", J, "next((n for n, folder in takes if not closed(folder)), None)",
+  'next((n for n, folder in takes if not os.path.isfile(os.path.join(folder, "submit_started.json"))), None)'),
+ # ---- the gates ----
+ ("G01 a gate passes without approval", G, "out.append((gate, not found[gate] and bool(film.approval(gate)), found[gate], film.approval(gate)))",
+  "out.append((gate, not found[gate], found[gate], film.approval(gate)))"),
+ ("G02 identifying details not checked", G, "if str(detail).strip() and str(detail) not in line:", "if False:"),
+ ("G03 linter errors do not block", G, '            if level == "ERROR":\n                out["prompts"].append(f"{sid}: {code}: {message}")', "            pass"),
+ ("G04 a plate lit differently does not block", G,
+  'if loc.get("light") in STYLES and loc.get("plate_matches_light") is not True and len(str(loc.get("light_exception", "")).strip()) < 10:', "if False:"),
+ ("G05 sheet ratio not checked", G, "elif size[0] / size[1] > MAX_SHEET_RATIO:", "elif False:"),
+ ("G06 length mismatch does not block", G, 'if length is not None and length != s.get("seconds"):', "if False:"),
+ ("G07 a blank review counts", G, "    if blank:\n", "    if False:\n"),
+ ("G08 a cut-down review counts", G, "if len(answers) < REVIEW_ANSWERS or len(verdicts) != 1:", "if not answers or not verdicts:"),
+ ("G09 reference order not checked", G, 'elif "location reference" not in line.lower():', "elif False:"),
+ ("G10 files outside the film accepted", G, "return full if inside else None", "return full"),
+ ("G11 plate ratio not checked", G, "elif abs(size[0] / size[1] - 16 / 9) > 0.03:", "elif False:"),
+ ("G12 a missing bible does not block", G, 'if not film.exists(c.get("bible")):', "if False:"),
+ ("G13 any lighting style accepted", G, '        if loc.get("light") not in STYLES:\n            out["creative"]', '        if False:\n            out["creative"]'),
+ ("G14 a film without plates needs no reason", G, 'if not listed("locations") and len(str(data.get("no_plates_reason", "")).strip()) < 10:', "if False:"),
+ ("G15 changed files keep their approval", G, "recorded is not None and recorded != files_fingerprint(film, gate):", "False:"),
+ ("G16 bad ids accepted", G, "        if not IDENT.match(str(sid)):\n", "        if False:\n"),
+ ("G17 approve out of order", G, "        if not passed_before[gate]:\n", "        if False:\n"),
+ ("G18 the same photo counts twice", G, 'photos = {film.file(p) for p in c.get("photos", []) if film.exists(p)}', 'photos = [p for p in c.get("photos", []) if film.exists(p)]'),
+ ("G19 an approval typed by hand counts", G, '        return ""\n\n    def approved_files',
+  '        return words_of(value.get("by")) if isinstance(value, dict) else words_of(value)\n\n    def approved_files'),
+ ("G20 approve while an earlier approval is stale", G, "passed_before = {gate: passed for gate, passed, _, _ in gate_report(film)}",
+  "passed_before = {gate: not found[gate] and bool(film.approval(gate)) for gate in GATES}"),
+ ("G21 approve ignores the gate's own problems", G, "    if found[args.gate]:\n", "    if False:\n"),
+ ("G22 a scene filter narrows the creative gate", G, '    for s in listed("scenes"):\n        sid = s.get("id", "?")\n        seconds = s.get("seconds")',
+  '    for s in scenes:\n        sid = s.get("id", "?")\n        seconds = s.get("seconds")'),
+ ("G23 a one-letter slot passes", S, 'SLOT = re.compile(r"<[^<>\\n]+>")', 'SLOT = re.compile(r"<[^<>\\n]{2,}>")'),
+ ("G24 references that are not a list pass", G, 'if not isinstance(s.get("references"), list) or not all(isinstance(ref, str) for ref in s["references"]):', "if False:"),
+ ("G25 the creative file is not covered by its approval", G, '    elif gate == "creative":\n        names = [data.get("creative")]', '    elif gate == "creative":\n        names = []'),
+ ("G26 a missing creative file passes", G, 'out["creative"].append("the creative file is missing")', "pass"),
+ # ---- the creative gate ----
+ ("C01 a missing idea passes", G, 'for key, least in (("idea", 20), ("style", 10), ("style_reason", 20)):', "for key, least in ():"),
+ ("C02 a scene without a beat passes", G, 'if len(words_of(s.get("beat"))) < 10:', "if False:"),
+ ("C03 a script that cannot fit passes", G, "if whole and words / seconds > MAX_WORDS_PER_SECOND:", "if False:"),
+ ("C04 a claim in the script passes", G, r'if re.search(r"\[\s*claim\b", item["text"], re.I):', "if False:"),
+ ("C05 the prompt may change the script", G, "if approved is None or scenefile.dialogue_script(text) != approved:", "if False:"),
+ ("C06 the prompt may change the cut plan", G, "if planned is None or planned != scenefile.cut_times(text):", "if False:"),
+ ("C07 changed decisions keep their approval", G, 'digest.update(json.dumps(creative_fields(film), sort_keys=True, ensure_ascii=False).encode("utf-8"))', "pass"),
+ ("C08 a length of any size passes", G, "whole = type(seconds) is int and 4 <= seconds <= 30", "whole = type(seconds) is int"),
+ ("C09 a length that is not a whole number passes", G, "whole = type(seconds) is int and 4 <= seconds <= 30", "whole = isinstance(seconds, (int, float)) and 4 <= seconds <= 30"),
+ ("C10 a character without a role passes", G, 'if not words_of(c.get("role")):', "if False:"),
+ ("C11 a character without a name passes", G, 'if not words_of(c.get("name")):', "if False:"),
+ ("C12 quote marks in the script pass", G, r'''if re.search(r'["“”„«»‘’{}]', item["text"]) or re.search(r"(?<!\w)'[^'\n]+'(?!\w)", item["text"]):''', "if False:"),
+ ("C13 straight single quotes in the script pass", G, r'''if re.search(r'["“”„«»‘’{}]', item["text"]) or re.search(r"(?<!\w)'[^'\n]+'(?!\w)", item["text"]):''',
+  r'''if re.search(r'["“”„«»‘’{}]', item["text"]):'''),
+ ("C14 a line without a speaker passes", G, 'words_of(item.get("speaker")) and words_of(item.get("text")) for item in lines', 'words_of(item.get("text")) for item in lines'),
+ ("C15 a line without a text passes", G, 'words_of(item.get("speaker")) and words_of(item.get("text")) for item in lines', 'words_of(item.get("speaker")) for item in lines'),
+ ("C16 cut times of any type pass", G, "if not isinstance(cuts, list) or not all(type(c) in (int, float) for c in cuts):", "if not isinstance(cuts, list):"),
+ ("C17 cut times outside the scene pass", G, "elif whole and (cuts != sorted(set(cuts)) or any(not 0 < c < seconds for c in cuts)):", "elif False:"),
+ ("C18 a line given to another speaker passes", G, "scenefile.dialogue_script(text) != approved",
+  "[line for _, line in scenefile.dialogue_script(text)] != [line for _, line in approved]"),
+ ("C19 values that are not text pass as text", G, 'return value.strip() if isinstance(value, str) else ""', 'return str(value).strip() if value is not None else ""'),
+ ("C20 a missing description passes", G, 'if len(words_of(loc.get("description"))) < 10:', "if False:"),
+ # ---- what the creative approval covers ----
+ ("F01 lines not covered", G, FIELDS, FIELDS.replace('"lines", ', "")),
+ ("F02 cuts not covered", G, FIELDS, FIELDS.replace('"cuts", ', "")),
+ ("F03 references not covered", G, FIELDS, FIELDS.replace(', "references"', "")),
+ ("F04 seconds not covered", G, FIELDS, FIELDS.replace('"seconds", ', "")),
+ ("F05 beat not covered", G, FIELDS, FIELDS.replace('"beat", ', "")),
+ ("F06 light not covered", G, '"locations": pick("locations", ("id", "description", "light")),', '"locations": pick("locations", ("id", "description")),'),
+ ("F07 description not covered", G, '"locations": pick("locations", ("id", "description", "light")),', '"locations": pick("locations", ("id", "light")),'),
+ ("F08 role not covered", G, '"characters": pick("characters", ("id", "name", "role")),', '"characters": pick("characters", ("id", "name")),'),
+ ("F09 name not covered", G, '"characters": pick("characters", ("id", "name", "role")),', '"characters": pick("characters", ("id", "role")),'),
+ ("F10 idea not covered", G, 'return {"idea": data.get("idea"), "style"', 'return {"style"'),
+ ("F11 style not covered", G, '"style": data.get("style"), "style_reason"', '"style_reason"'),
+ ("F12 style reason not covered", G, '"style": data.get("style"), "style_reason": data.get("style_reason"),', '"style": data.get("style"),'),
+ # ---- the scene linter ----
+ ("L01 a quoted fragment is allowed", L, "            if quote not in spoken:", "            if False:"),
+ ("L02 a different look is allowed", L, "if look is not None and _squash(look_block.text) != _squash(look):", "if False:"),
+ ("L03 an open claim is allowed", L, r'if re.search(r"\[\s*claim\b", lower):', "if False:"),
+ ("L04 a gap in the timeline is allowed", L, "if timed[0].start != 0 or not joined:", "if False:"),
+ ("L05 an unfilled slot is allowed", L, "    if scenefile.SLOT.search(body):", "    if False:"),
+ ("L06 a repeated block is allowed", L, "        if names.count(name) > 1:", "        if False:"),
+ ("L07 hidden characters are allowed", L, "    if HIDDEN.search(body):", "    if False:"),
+ ("L08 an undeclared reference is allowed", L, "        if number not in declared:", "        if False:"),
+ ("L09 references out of order are allowed", L, "if declared and declared != list(range(1, len(declared) + 1)):", "if False:"),
+ ("L10 a dialogue line nobody speaks is allowed", L, "        if count == 0:", "        if False:"),
+]
+
+
+def run_tests(copy: str) -> tuple[bool, str]:
+    """(all passed, the first failing test) for the pipeline tests of one copy."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    done = subprocess.run([sys.executable, os.path.join(copy, "scripts", "test_scene_pipeline.py"), "-f"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    failed = [line.split(" ")[1] for line in done.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
+    return done.returncode == 0, failed[0] if failed else ""
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    workers = min(6, os.cpu_count() or 2)
+    if "--workers" in args:
+        at = args.index("--workers")
+        workers = int(args[at + 1])
+        del args[at:at + 2]
+    prefix = args[0] if args else ""
+    chosen = [m for m in M if m[0].startswith(prefix)]
+    if not chosen:
+        print(f"No mutant's name starts with {prefix!r}.")
+        return 1
+    base = tempfile.mkdtemp(prefix="skill-mutants-")
+    copies: queue.Queue = queue.Queue()
+    try:
+        for index in range(max(1, min(workers, len(chosen)))):
+            copy = os.path.join(base, str(index))
+            shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+            copies.put(copy)
+        first = copies.get()
+        passed, failing = run_tests(first)
+        copies.put(first)
+        if not passed:
+            print(f"The tests fail before any change ({failing}); nothing to learn from mutants.")
+            return 1
+
+        def one(mutant) -> tuple[str, str]:
+            name, file, find, replace = mutant
+            copy = copies.get()
+            path = os.path.join(copy, "scripts", file)
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    original = handle.read()
+                if original.count(find) != 1:
+                    return name, f"SETUP ERROR ({original.count(find)} matches)"
+                try:
+                    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(original.replace(find, replace))
+                    passed, failing = run_tests(copy)
+                finally:
+                    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(original)
+                return name, "SURVIVED" if passed else f"caught by {failing or 'a failing run'}"
+            finally:
+                copies.put(copy)
+
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=copies.qsize()) as pool:
+            for name, outcome in pool.map(one, chosen):
+                results[name] = outcome
+                print(f"{name}: {outcome}", flush=True)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    survived = [n for n, o in results.items() if o == "SURVIVED"]
+    broken = [n for n, o in results.items() if o.startswith("SETUP")]
+    print(f"mutants: {len(results)}; caught: {len(results) - len(survived) - len(broken)}; survived: {len(survived)} {survived}; setup errors: {len(broken)} {broken}", flush=True)
+    return 0 if not survived and not broken else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

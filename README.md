@@ -1,0 +1,81 @@
+# seedance-cinematic-ads
+
+An agent skill for making film-look video ads with Seedance 2.5 on Krea. The user says what they want; the agent defines the idea, the scenes and their segments, the characters, the script and the lighting style, and then walks a fixed path to finished clips. Every stage ends at a gate that scripts check and the user approves.
+
+It is written for coding agents that load skills in the `SKILL.md` format. Start at [SKILL.md](SKILL.md).
+
+## What it does
+
+| # | Stage | What comes out | Gate |
+|---|---|---|---|
+| 1 | Brief | The facts, each with a source; what may be claimed | `brief` |
+| 2 | Creative | Idea, scenes and segments, people, every spoken line, a lighting style per place with its reason | `creative` |
+| 3 | Casting | Real photos with rights, a character bible, two identifying details | `casting` |
+| 4 | Sheets | A three-panel character sheet per person, padded for Seedance | `sheets` |
+| 5 | Plates | An empty 16:9 location plate per place, lit in the approved style | `plates` |
+| 6 | Prompts | One scene prompt per scene, holding the approved script and cut plan | `prompts` |
+| 7 | Generate | Upload, quote, the user's approval, one send, collect | a quote and approval per take |
+| 8 | Review | Measurements, a contact sheet, a checklist answered by looking and listening | review complete |
+| 9 | Fix, 10 Edit | The cheapest fix first; an edit plan from the delivered clips | |
+
+## What is guaranteed and what is not
+
+The model is not repeatable: the same prompt gives a different take each time, and some takes fail. What the skill makes repeatable is the process around it.
+
+The scripts enforce:
+
+- nothing is uploaded, quoted or sent before the gates in front of it pass;
+- a gate passes only with its checks green and the user's approval recorded by `film.py approve`, which fingerprints what was approved: the gate reopens when that changes, and words typed into the manifest by hand do not count;
+- a prompt must hold the approved script and cut plan word for word, the film's look block, and each character's identifying details;
+- a take is sent once, with the quoted amount as its spending cap, and only on an approval bound to that exact prompt, those reference files and those settings;
+- the next take is not sent until the last one is collected and reviewed.
+
+The scripts cannot judge whether a face matches its sheet, whether the light is right, or what was said. Those are review steps, and a take is not kept until they are answered. The scripts also cannot know whether a person really approved; the skill's rules forbid the agent from recording an approval the user did not give.
+
+## Requirements
+
+- Python 3.10 or newer, `ffmpeg` and `ffprobe` on the path, and Node.js 22 or newer.
+- A Krea account, signed in through [DSHProxy](https://github.com/flyingdutchman101/dshproxy). The paid steps call DSHProxy's video command line and need a build with scene jobs (`video upload krea`, `--reference`, `--duration`, `--draft`); see [references/route-and-model.md](references/route-and-model.md) for where that stands. The skill holds no credentials.
+- An image model for character sheets and location plates. No script here generates images; the stage files give the prompts (written for Seedream 5.5 on Krea).
+
+## Install
+
+Clone or copy this folder into your agent's skills directory under the name `seedance-cinematic-ads`. Then ask the agent for an ad; it starts a film folder with:
+
+```text
+python scripts/film.py init <folder> --code CODE --title "Title"
+python scripts/film.py status <folder>/film.json
+```
+
+Check the scripts with:
+
+```text
+python scripts/test_lint_prompt.py
+python scripts/test_scene_pipeline.py
+```
+
+## How much of this is tested
+
+- **The scripts:** 90 tests, and a mutation check (`python dev/mutation_check.py`) that weakens 89 guards one at a time in temporary copies; the tests caught all 89. Two independent reviews: the first covered the job driver, the gates and the linter, the second the creative gate and the approvals. Every finding was fixed with a test. The fixes made after the second review were checked by the tests and the mutation run, not by a third review.
+- **Known gaps in the checks:** a number written in digits counts as one spoken word; an open claim is only recognised in square brackets; nothing compares a clip's speech with the script.
+- **The process:** used end to end once, for seven five-second lighting drafts. The creative stage has not yet been used to start a film from a bare request.
+- **The lighting styles:** each generated once, at 480p and without a location plate. Two came out as written, three partly, one flat as described, one failed on its dark room. Details are in [references/lighting-styles.md](references/lighting-styles.md).
+- **Character consistency:** not solved. A sheet alone did not hold a face across seven drafts (finding F30).
+- **The award research** behind the lighting menu classifies most films from memory; see [research/winners_lighting.md](research/winners_lighting.md).
+
+Everything the takes showed is logged in [references/findings.md](references/findings.md), with what it rests on.
+
+## Layout
+
+```text
+SKILL.md        the entry point: rules, the path, the commands
+references/     one file per stage, the lighting styles, the findings log
+templates/      the starting files of a film folder
+scripts/        the linter, the gates, the job driver, the clip review, their tests
+research/       cinematography award winners 2006 to 2025 and their lighting
+dev/            the mutation check
+```
+
+## Licence and credits
+
+Licensed under [CC BY 4.0](LICENSE). Parts of the craft text are adapted from Serge Shima's `visual-skills` (CC BY 4.0); [CREDITS.md](CREDITS.md) lists every source and must stay with any copy.

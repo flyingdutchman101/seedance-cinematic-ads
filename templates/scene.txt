@@ -1,0 +1,43 @@
+<NAME> · <place> · <N> s · <resolution> · 16:9 · Seedance 2.5 · no start image
+@Image1 = <padded character sheet file> · @Image2 = <location plate file>
+
+SCENE CONTEXT
+<Two or three sentences: who, where, what happens, how many segments and cuts. Real time, played straight. Say what the edit adds later, so the model leaves it out.>
+
+ACTIVE REFERENCES
+@Image1 — <Name>, <age, build, hair, the two identifying details word for word, wardrobe in material and condition>. Face from the left panel; body and wardrobe from the body panels. Identity and wardrobe 100% match. Ignore the reference's grey background, pose and studio light.
+@Image2 — location reference: <what is in the room, object by object>. Use it for layout, materials and light, 100% match. It does not control camera angle or framing.
+<Name> is lit only by the light written under LIGHTING, never by the reference's studio light. <Exactly how many people are in the scene, and who is only heard.>
+
+LOCATION MAP
+<Where each person is, where the camera is, what is behind them, left and right of frame. Where any screen is, which way it faces, and that its face is never visible. What stays out of frame.>
+
+SEGMENT 1 · 0.0–<a> s · <field of view>, camera <height> high, <distance> from <Name>, <locked, or the one move with its start, speed and distance>
+First frame: <where the body is, mouth closed>. 0.0–<t> <action>. <t>–<t> <action, and the spoken line in quotes, exactly as in DIALOGUE>. Her mouth stays closed until the first word. <t>–<a> <an action that fills the time; never a verb that asks for nothing, such as waiting or holding>.
+
+SEGMENT 2 · HARD CUT <a>–<b> s · <field of view>, <same axis>, <locked or the move>
+<Timed actions. A second light arrives on a named action, not before.>
+
+DIALOGUE
+<Name>: "<the line, exactly>" — <accent, pace, how it is said; no quoted words here>.
+<Off-screen speaker (who, age, where the voice comes from)>: "<the line>" — <how it is said>.
+
+ACTING TASK
+Scene direction, shared: <one sentence for everyone in the film>.
+<Name> — motive: <the stake, with a deadline>. Goal: <what they want from the other person>. Obstacle: <what is in the way>. Tactic: <what the body does about it; for reading and listening beats add the words: attentive, not upset>.
+Gaze always engaged, natural blink cadence, nobody looks into the lens.
+
+PHYSICS
+<Three or four small physical facts: weight, fabric, an object that knocks or swings.>
+
+LIGHTING
+<One block from references/lighting-styles.md, with its slots filled. Sides and stops. No light source that must stay unseen is named.>
+
+AUDIO
+<Room tone, the physical sounds on the actions.> No music.
+
+LOOK
+<The film's look.txt, pasted unchanged.>
+
+POSITIVE CONSTRAINTS
+<Who is seen. How many segments and where the cuts are. What the camera does. Where the screen is. Which part of the frame stays clear for the overlay.> No subtitles, no on-screen text.

@@ -1,0 +1,76 @@
+# Generate, review, fix
+
+## Generating one take
+
+Every paid step follows the same five commands. Nothing here is skipped or reordered; the scripts refuse.
+
+1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea.
+2. `scene_job.py upload` puts the scene's sheet and plate in the Krea workspace. It needs the `plates` gate.
+3. `scene_job.py quote --draft` (or `--resolution 720p`) asks Krea what the take costs. It needs the `prompts` gate.
+4. ✋ **Show the user the quote and the take:** scene, seconds, draft or resolution, units, balance. Wait for their answer.
+5. `scene_job.py approve --by "<who, when, their words>"` records that answer, bound to this quote. Run it only after the user said yes to this quote, and write their words. A changed prompt, reference or setting, or a new quote, cancels it.
+6. `scene_job.py submit` sends the take once, with the quote as the spending cap. It refuses while an earlier paid take is not yet collected and reviewed. `scene_job.py collect` waits and saves the clip under `clips/`.
+
+If `submit` prints **OUTCOME UNKNOWN**, the take is closed. Do not try again; ask the user to check their Krea history, and write what they found into `outcome.txt` in the take's folder. A new take needs a new quote and a new approval.
+
+**Draft or 720p.** A draft is Krea's 480p version at under half the price. Use it to test a new prompt, plate or lighting style, and judge only blocking, timing, light and whether lines are spoken. Faces are small at 480p and mouths look rubbery; that is not a finding. A keeper is a 720p take, which is a new roll of the same prompt, because a draft cannot be rendered up through this route.
+
+**Order.** The scene most likely to fail first, alone. The others only after it is reviewed.
+
+## Reviewing a take
+
+Judge the clip from what it contains, never from the prompt.
+
+```text
+python scripts/review_clip.py <film>/clips/<clip>.mp4 --out <film>/runs/<scene>/take<N> --prompt <film>/prompts/<scene>.txt
+```
+
+It writes the contact sheet, a still from each shot, the last frame, the measurements and `review.md`. Then:
+
+1. Read the **flags**: length, cuts that moved or were not asked for, seconds with almost no movement, missing audio.
+2. Look at `sheet.jpg`, the stills and `last.png` with the image tool, the character sheet and the plate beside them. If the tool's result says an image was omitted or could not be shown, you have not seen it: read it again before answering anything. Two reviews were once written from the measurements alone this way, and six of their answers were wrong.
+3. Answer every `Answer:` line in `review.md`. For speech, listen, or ask the user to; write who listened. The level line shows where sound is, not what was said.
+4. Write the `Verdict:` line: use whole, use from a to b seconds, retake with the one sentence to change, or drop.
+5. Add an entry to `findings.md`, for good takes as well as bad.
+
+`film.py status` shows a take as REVIEW OPEN until no line is blank.
+
+Expect to use the best moments of a take, not the whole of it.
+
+## Fixing: cheapest first
+
+1. **In the edit.** Trim the bad second, crop the artifact, replace the sound, regrade. Free.
+2. **One changed sentence,** then a draft. One variable per retake, so the result means something.
+3. **A new plate or a different lighting style.**
+4. **A redesigned scene.** After three failed takes of one scene this is the only option left.
+
+If the cause is unclear, name the two likeliest and write the retake so its result tells them apart.
+
+| What the take shows | Likely cause | Cheapest fix |
+|---|---|---|
+| A light source in frame that should be unseen | it was named in the prompt (F17) | remove every mention; describe what the light does |
+| The room does not match the plate | the written light and the plate's light disagree (F20) | relight the plate; reference it for layout, materials and light |
+| A prop or desk in every wide shot | it is in the plate's foreground (F19) | a plate with a clean foreground |
+| Flat, even light | no source, side or ratio written | a block from `lighting-styles.md` |
+| The face is not the brightest thing in frame | a brighter source is in shot | remove or dim it in the plate; state the background's level in stops |
+| A second light arrives early | no action tied to it | "it comes up at the moment she looks down, not before" |
+| Extra words spoken | quoted words outside DIALOGUE (F16) | remove the quotes; describe the delivery |
+| A line cut off or late | too many words for its seconds (F18) | more time, or fewer words |
+| Out of sync from the first frame | the take opens mid-word (F27) | first frame with the mouth closed |
+| A still frame or a slow beat | a stall word, or an empty second (F25) | write the action that fills it |
+| Overacting, a scowl at good news | a strong inner task (F23) | a neutral physical task for the face; soften the motive |
+| She talks to nobody | the listener is not in frame (F24) | an out-of-focus shoulder in the foreground |
+| A screen with garbled text | the screen faces the camera (F2) | turn it away; show its light on the face |
+| Cuts in the wrong place | timing is approximate (F22) | re-derive edit points from the clip; do not retake for this |
+| A cut that was not written, or one missing | segments too short, or too much action (F1, F11) | fewer, longer segments |
+| The face drifts from the sheet | identifying details missing, or the sheet too wide | restate the details; check the padded sheet |
+| Plastic skin | no texture written | the look block's skin line; a closer framing |
+| Glowing eyes or fingertips | intense emotion words; a hand at the face (F8) | neutral wording; keep hands off the face |
+| Subtitles or text | dialogue repeated; text asked for | "No subtitles, no on-screen text."; crop |
+| Music that was not asked for | "No music" alone is not always obeyed (T5) | replace the audio in the edit |
+| Slow motion | not excluded | "Real-time motion, no slow motion." in the look |
+| The same failure three takes running | the scene asks for something the model does not do | redesign the scene |
+
+## Text-only clips
+
+For a five-second clip sent with `video_submit`, the same review applies: `review_clip.py` works on any clip. The pre-flight questions for those prompts are in `clip-prompts.md`.

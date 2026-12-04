@@ -1,0 +1,105 @@
+---
+name: seedance-cinematic-ads
+description: Make film-look video ads with Seedance 2.5 on Krea through a gated process - from the user's request the agent defines the idea, scenes, segments, characters, script and lighting style, then casting from real photos, character sheets, location plates, scene prompts, one approved paid job at a time, measured review and an edit plan. Load when asked to create, plan, cast, light, prompt, generate, review or fix such an ad or one of its scenes.
+---
+
+# Cinematic ads on Seedance 2.5
+
+A film made with this skill is people who want something, in real places, under one motivated light, cut from scenes that were each generated once and reviewed. The look comes from decisions written as physical facts: sides, stops, surfaces. It never comes from the word "cinematic".
+
+## What is guaranteed and what is not
+
+The model is not repeatable: the same prompt gives a different take each time, and some takes fail. What this skill makes repeatable is everything around the model. The scripts refuse to quote or send a scene until its inputs exist, pass their checks and are approved; they send a take once; and they record every step. Whether a face matches, whether the light is right and what was said are review steps, done by looking and listening, and a take is not kept until they are answered.
+
+## Every new creative starts at stage 0
+
+When the user says what they want, create a film folder and walk the path below in order, for every creative, however small. Do not skip a stage because the request looks simple, and do not ask the user to design the film: you define the scenes, segments, people, script and lighting style, and they approve or change them at the gate. To change one thing in an existing film, copy its plan into the creative file unchanged and change only that.
+
+## Two routes
+
+| | Scene route (default) | Text-only route |
+|---|---|---|
+| Use for | a film whose people and places must stay the same | a film designed so nothing has to match |
+| Sends | a prompt, a character sheet, a location plate; 4 to 30 s; draft or 480p to 1080p | a prompt; five seconds |
+| Through | `scripts/scene_job.py` and a DSHProxy build with scene jobs | the `video_submit` tool |
+| Read | this file, then the stage files below | `references/clip-prompts.md`, `references/film-craft.md` |
+
+## Hard rules
+
+1. ✋ **No paid step without a quote the user has seen and approved.** One job at a time. Never send a take twice; if an outcome is unknown, stop and ask the user to check their Krea history.
+2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea. Both are free; ask before the first of each in a film all the same.
+3. **An approval is the user's, never yours.** Run `film.py approve` or `scene_job.py approve` only after the user said yes in this conversation, to this gate or this quote, and record their words. If they have not answered, the gate stays open.
+4. **No stage starts before the gate in front of it passes.** `scripts/film.py status` is the judge, not memory.
+5. **People start from real photos** with rights on file. The film shows a new face that keeps the photos' age, skin, build and hair. No real person's likeness, no public figures.
+6. **Never invent a claim, number, price or testimonial.** Write `[CLAIM — to supply]`. The gates refuse a script or a prompt that still holds one.
+7. **Nothing readable is generated.** Words, logos, screens and product shots come from real assets in the edit. A screen in a scene faces away from the camera.
+8. **Only dialogue goes in quotes** of any kind, braces included. Anything else in quotes gets spoken (F16).
+9. **Never name a light source that must stay unseen.** Describe what the light does. A named window gets drawn (F17).
+10. **No placeholder words, no director or film names.** The list is in `scripts/lint_prompt.py`.
+
+## The path
+
+Each stage ends at a gate. A gate passes when its checks pass and the user's approval is recorded.
+
+| # | Stage | Do | Gate |
+|---|---|---|---|
+| 0 | Set up | `python scripts/film.py init <dir> --code X --title "..."` | |
+| 1 | Brief | Fill `brief.md` from the user's request and materials, a source on every line. | `brief` ✋ |
+| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
+| 3 | Casting | Two or three real photos of one person per character, rights noted, a board for the user's pick; write each bible from the photos; name two identifying details (`references/cast-and-sheets.md`). | `casting` ✋ |
+| 4 | Sheets | One three-panel sheet per character, two takes, likeness check, pad to 2.4:1. | `sheets` ✋ |
+| 5 | Plates | One empty 16:9 plate per place, designed as a film set and lit in the approved style (`references/locations-and-plates.md`). | `plates` ✋ |
+| 6 | Prompts | One scene file per scene from `templates/scene.txt` (`references/scene-prompts.md`), holding the approved script and cut plan. Lint, then read the warnings. | `prompts` ✋ |
+| 7 | Generate | Per scene: ✋ ask, upload, quote, ✋ ask, approve, submit, collect. A draft first when the prompt or the plate is new; the scene most likely to fail goes first, alone. | a quote and approval per take |
+| 8 | Review | `review_clip.py` on every take; answer every line of its `review.md`; add an entry to `references/findings.md`. The next take is not sent until this is done. | review complete |
+| 9 | Fix | Cheapest first: trim, then one changed sentence, then a new plate or style. After three failed takes of one scene, redesign it (`references/review-and-fix.md`). | |
+| 10 | Edit | Fill `edit-plan.md` from the delivered clips, never from the prompts (`references/post.md`). | |
+
+What the `creative` gate fixes is binding: a prompt whose dialogue or cut times differ from the approved script and cut plan is refused, and changing a line, a scene or a lighting style reopens the gate.
+
+## Commands
+
+Run from this skill's directory. `scene_job.py` needs `--dshproxy <folder>` or `DSHPROXY_ROOT`.
+
+```text
+python scripts/film.py status <film.json> [--scene ID] [--require GATE]
+python scripts/film.py approve <film.json> GATE --by "<who, when, their words>"
+python scripts/film.py pad <sheet.png> <out.png>
+python scripts/film.py board <out.jpg> <image> <image> ...
+python scripts/lint_prompt.py --look <look.txt> --references 2 <scene.txt>
+python scripts/scene_job.py upload  --film <film.json> [--scene ID]
+python scripts/scene_job.py quote   --film <film.json> --scene ID [--draft | --resolution 720p]
+python scripts/scene_job.py approve --film <film.json> --scene ID --take N --by "<who, when, their words>"
+python scripts/scene_job.py submit  --film <film.json> --scene ID --take N
+python scripts/scene_job.py collect --film <film.json> --scene ID --take N
+python scripts/review_clip.py <clip.mp4> --out <film>/runs/<scene>/take<N> --prompt <scene.txt>
+```
+
+Both `approve` commands record what the user said; they are not the approval (hard rule 3). `film.py approve` also fingerprints what the gate covers: change it afterwards and the gate reopens. Words typed into `film.json` by hand do not count as an approval.
+
+## What the scripts cannot do yet
+
+- **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
+- **Finishing a draft.** A 480p draft cannot be rendered up; a keeper at 720p is a new take of the same prompt.
+- **Listening.** Nothing transcribes speech. Someone has to listen to every take.
+- **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
+
+## Files
+
+| Read | When |
+|---|---|
+| `references/route-and-model.md` | Once per session: what each route sends, what Seedance 2.5 reads, costs |
+| `references/creative-development.md` | Stage 2: from a request to scenes, people, script and light |
+| `references/film-craft.md` | Stage 2: anchors, arcs, shot design |
+| `references/lighting-styles.md` | Stage 2 (the choice), stages 5 and 6 (the blocks) |
+| `references/cast-and-sheets.md` | Stages 3 and 4 |
+| `references/locations-and-plates.md` | Stage 5 |
+| `references/scene-prompts.md` | Stage 6 |
+| `references/review-and-fix.md` | Stages 7 to 9 |
+| `references/post.md` | Stage 10 |
+| `references/findings.md` | Before writing prompts; after every take |
+| `references/clip-prompts.md` | The text-only route |
+| `templates/` | The film folder's starting files |
+| `CREDITS.md` | Sources and the attribution this skill must keep |
+
+`python scripts/test_lint_prompt.py` and `python scripts/test_scene_pipeline.py` check the scripts.

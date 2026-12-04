@@ -1,0 +1,66 @@
+# Casting and character sheets
+
+A character stays the same across scenes only because every scene is sent the same sheet and the same words. Both are made here, once, before any video.
+
+## 1. Cast from real photos
+
+Nobody is written from text alone. A face invented from a description comes out smooth and generic; a face built from photos keeps a real age, weight and skin.
+
+1. For each character collect two or three photos of **one** real person: a face (front on, window light, no filter), a body (full length, standing naturally), and a candid (mid-sentence or mid-laugh).
+2. **Rights first.** A team member or friend who has agreed in writing, or stock whose licence covers advertising and derived images. Never a photo from someone's social media, never a public figure. Write the source and the licence in the character's bible and a one-line summary in `film.json` under `rights`.
+3. The mode is **look reference**: the film shows a new person who keeps the photos' age, skin tone, build, hair colour and hair length, with a different face.
+4. Build a board for the user: `python scripts/film.py board cast/_board.jpg <photos...>`. ✋ The user picks. Record the pick as the `casting` approval.
+
+A brief for whoever finds the photos: role, age, build, hair, wardrobe, and "ordinary faces, ordinary builds; no model looks".
+
+## 2. Write the bible from the photos
+
+Copy `templates/character.md` to `characters/<id>.md` and fill it by looking at the picked photos.
+
+- **Four imperfections that are actually there:** a lower eyelid, a mole, a receding temple, a gap between the teeth, uneven stubble.
+- **Wardrobe in material and condition:** "heather-grey cotton crewneck, worn soft, the left sleeve pushed up higher than the right", not "casual top".
+- **Two identifying details.** The two things a viewer would use to recognise this person. They go into `film.json` and, word for word, into every scene prompt that shows the person. `film.py status` blocks a prompt that lacks one.
+
+## 3. Make the sheet
+
+Image model: Seedream 5.5 on Krea, 3072 x 1024, the picked photos attached as style images at strength 0.8. Sheets from GPT Image added skin patches and hair smears that carried into the video (F28).
+
+The prompt is three parts, joined in this order.
+
+```text
+Photorealistic character reference sheet, one horizontal row of three views on a plain solid medium-grey seamless studio background that fills the entire sheet edge to edge, no floor line, no gradient. Even, soft, shadowless studio light from the front, the same in all three views, no key light, no rim light, no glow. Left to right: 1) head-and-shoulders portrait in a three-quarter view, the head turned about 30 degrees from the camera, both eyes visible, neutral mouth, eyes on something just off the lens; 2) full-body front view standing straight, arms relaxed at the sides, feet visible, THE HEAD CROPPED OUT at the neck by the top edge of the panel; 3) full-body back view in the same stance, head cropped out the same way. Identical outfit in both body views. Real skin with visible pores, fine lines and uneven tone, no retouching, no smoothing, no sharpening halo. Consistent scale between the two body views. Sharp, clean, documentary photographic realism, shot on a full-frame camera with a 50 mm lens. No text, no labels, no logos, no watermark, nothing else on the sheet.
+```
+
+```text
+The attached photos are a LOOK REFERENCE: build a new fictional person who keeps the photos' age, skin tone, build, hair colour, hair length and general type exactly, with a different face. Ignore the photos' clothing, background, pose and lighting entirely.
+```
+
+```text
+THE PERSON: <the bible's build, hair, face and skin lines, then "Wardrobe:" and the wardrobe line>.
+```
+
+Why this layout: the face panel is three-quarter because that is how the person is filmed; the body panels have no head so the model takes identity from one place only; the flat grey and flat light are there to be ignored, and every scene prompt says so.
+
+## 4. Check, pick, pad
+
+1. **Two takes per character.** Pick one.
+2. **Likeness check.** Put the sheet's face beside the photo: `python scripts/film.py board sheets/_likeness_<id>.jpg cast/<photo> sheets/<id>.png`. Same age, same weight, same skin. Younger, smoother, slimmer or prettier is drift: regenerate with the build restated, in a fresh request.
+3. **Consistency check.** The two body panels wear the same clothes in the same state (a shirt tucked in on one and out on the other failed a sheet).
+4. **Note the misses.** What the sheet got wrong and cannot be seen at sheet scale goes in the bible and is restated in every prompt ("he is heavier than the reference's body panels suggest").
+5. **Pad for Seedance.** Seedance refuses a reference wider than 2.5:1 (F15): `python scripts/film.py pad sheets/<id>.png sheets/<id>_2.4x1.png`.
+6. ✋ The user sees the sheets beside the photos. Record the `sheets` approval.
+
+## 5. How the sheet is used in a scene
+
+Every scene prompt declares it the same way:
+
+```text
+@Image1 — <Name>, <age, build, hair, the two identifying details, wardrobe>. Face from the left panel; body and wardrobe from the body panels. Identity and wardrobe 100% match. Ignore the reference's grey background, pose and studio light.
+```
+
+The description repeats what the sheet shows. The sheet alone drifts; the words alone invent; together they hold.
+
+## What is not established
+
+- How many scenes a sheet holds a face across has not been measured; our first film used one scene per character.
+- A voice does not carry between takes. Seedance accepts a reference video for voice; that is untested here and the scripts do not send one.

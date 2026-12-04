@@ -1,0 +1,53 @@
+{
+ "title": "FILM_TITLE",
+ "code": "FILM_CODE",
+ "brief": "brief.md",
+ "creative": "creative.md",
+ "look": "look.txt",
+ "edit_plan": "edit-plan.md",
+ "idea": "",
+ "style": "",
+ "style_reason": "",
+ "characters": [
+  {
+   "id": "",
+   "name": "",
+   "role": "",
+   "photos": [],
+   "rights": "",
+   "bible": "characters/<id>.md",
+   "identifying_details": ["", ""],
+   "sheet": "sheets/<id>.png",
+   "sheet_padded": "sheets/<id>_2.4x1.png"
+  }
+ ],
+ "locations": [
+  {
+   "id": "",
+   "description": "",
+   "light": "",
+   "plate": "plates/<id>.png",
+   "plate_matches_light": false,
+   "light_exception": ""
+  }
+ ],
+ "scenes": [
+  {
+   "id": "",
+   "seconds": 10,
+   "beat": "",
+   "lines": [{"speaker": "", "text": ""}],
+   "cuts": [],
+   "prompt": "prompts/01_<id>.txt",
+   "references": ["character:<id>", "location:<id>"]
+  }
+ ],
+ "approvals": {
+  "brief": "",
+  "creative": "",
+  "casting": "",
+  "sheets": "",
+  "plates": "",
+  "prompts": ""
+ }
+}
