@@ -21,7 +21,7 @@ When the user says what they want, create a film folder and walk the path below 
 |---|---|---|
 | Use for | a film whose people and places must stay the same | a film designed so nothing has to match |
 | Sends | a prompt, a character sheet, a location plate; 4 to 30 s; draft or 480p to 1080p | a prompt; five seconds |
-| Through | `scripts/scene_job.py` and a DSHProxy build with scene jobs | the `video_submit` tool |
+| Through | the Harness tools when `video_upload` is among them, otherwise `scripts/scene_job.py`; both need a DSHProxy build with scene jobs (`references/route-and-model.md`) | the `video_submit` tool |
 | Read | this file, then the stage files below | `references/clip-prompts.md`, `references/film-craft.md` |
 
 ## Hard rules

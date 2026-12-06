@@ -11,6 +11,8 @@ Every paid step follows the same five commands. Nothing here is skipped or reord
 5. `scene_job.py approve --by "<who, when, their words>"` records that answer, bound to this quote. Run it only after the user said yes to this quote, and write their words. A changed prompt, reference or setting, or a new quote, cancels it.
 6. `scene_job.py submit` sends the take once, with the quote as the spending cap. It refuses while an earlier paid take is not yet collected and reviewed. `scene_job.py collect` waits and saves the clip under `clips/`.
 
+**With the Harness tools.** When `video_upload` is among your tools, steps 2 to 6 are tool calls instead: `video_upload`, `video_quote`, `video_submit`, `video_status` (`route-and-model.md`, "The scene route through the Harness tools"). The tools ask the user themselves, so steps 1, 4 and 5 fall away; the gates, the one-take-at-a-time order and the review do not.
+
 If `submit` prints **OUTCOME UNKNOWN**, the take is closed. Do not try again; ask the user to check their Krea history, and write what they found into `outcome.txt` in the take's folder. A new take needs a new quote and a new approval.
 
 **Draft or 720p.** A draft is Krea's 480p version at under half the price. Use it to test a new prompt, plate or lighting style, and judge only blocking, timing, light and whether lines are spoken. Faces are small at 480p and mouths look rubbery; that is not a finding. A keeper is a 720p take, which is a new roll of the same prompt, because a draft cannot be rendered up through this route.
