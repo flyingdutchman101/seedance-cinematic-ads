@@ -71,7 +71,9 @@ exports.run = async (args, emit) => {
   fs.appendFileSync(path.join(root, 'calls.jsonl'), JSON.stringify(args.map((a) => (a.length > 60 ? a.slice(0, 24) + '...' : a))) + '\n');
   const mode = fs.existsSync(path.join(root, 'mode.txt')) ? fs.readFileSync(path.join(root, 'mode.txt'), 'utf8').trim() : 'ok';
   if (args[0] === 'upload') return emit(JSON.stringify({ route: 'krea', assetUrl: 'https://app-uploads.krea.ai/test/' + path.basename(args[2]) }));
-  if (args[0] === 'quote') return emit(JSON.stringify({ model: args[1], route: 'krea', mode: 'preflight', compute_units: 760.661, is_estimated: false, available_compute_units: 5000, affordable: mode !== 'poor' }));
+  const finish = args.includes('--finish');
+  if (finish && mode === 'no-finish') throw Object.assign(new Error('unsupported option'), { code: 'KREA_BAD_REQUEST' });
+  if (args[0] === 'quote') return emit(JSON.stringify({ model: args[1], route: 'krea', mode: 'preflight', compute_units: finish ? 4212 : 760.661, is_estimated: false, available_compute_units: 5000, affordable: mode !== 'poor' }));
   if (args[0] === 'submit') {
     if (mode === 'uncertain') throw Object.assign(new Error('outcome unknown'), { code: 'KREA_UNCERTAIN' });
     if (mode === 'refused') throw Object.assign(new Error('refused'), { code: 'KREA_REFUSED' });
@@ -111,6 +113,7 @@ class Fixture(unittest.TestCase):
         self.write("prompts/01_mara.txt", SCENE)
         self.manifest = {
             "title": "Test film", "code": "TST", "brief": "brief.md", "creative": "creative.md", "look": "look.txt", "style": "natural light",
+            "keeper": {"mode": "new-take", "resolution": "720p", "asked": "owner in test: new at 720p"},
             "idea": "A woman asks her phone whether dinner is done and laughs at the answer.",
             "style_reason": "A daytime kitchen with one window: soft side light fits a small domestic worry.",
             "characters": [{"id": "mara", "name": "Mara", "role": "the cook, about 40", "photos": ["cast/mara_1.jpg", "cast/mara_2.jpg"], "rights": "team member, agreed in writing",
@@ -326,6 +329,144 @@ class GateTest(Fixture):
         self.assertEqual(status, 1)
         for words in ('the manifest has no "idea"', 'the manifest has no "style"', "the creative file still has an unfilled <slot>"):
             self.assertIn(words, output)
+
+
+class KeeperJobTest(Fixture):
+    def ok(self, *args):
+        code, out = self.job(*args)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def choice(self, mode, resolution):
+        self.manifest['keeper'].update(mode=mode, resolution=resolution)
+        self.save()
+
+    def refused(self, words, *args):
+        before = self.calls('quote')
+        code, out = self.job('quote', *args)
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertEqual(self.calls('quote'), before)
+
+    def test_new_keeper_uses_the_users_resolution(self):
+        self.choice('new-take', '480p')
+        self.ok('upload')
+        self.ok('quote')
+        call = self.calls('quote')[-1]
+        self.assertEqual(call[call.index('--resolution') + 1], '480p')
+        self.refused("user's choice", '--resolution', '720p')
+        self.refused('new-take', '--from-take', '1')
+        self.ok('approve', '--take', '1', '--by', 'owner: yes')
+        self.choice('new-take', '1080p')
+        code, out = self.job('submit', '--take', '1')
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.calls('submit'), [])
+
+    def draft(self):
+        self.choice('finish-draft', '4k')
+        self.ok('upload')
+        self.ok('quote', '--draft')
+        self.ok('approve', '--take', '1', '--by', 'owner: yes')
+        self.ok('submit', '--take', '1')
+
+    def review(self):
+        self.ok('collect', '--take', '1', '--no-download')
+        self.write(self.take(1, 'review.md'), 'Answer: checked\n' * 10 + 'Verdict: use whole')
+
+    def test_finish_is_a_separately_priced_take_of_the_picked_job(self):
+        self.draft(); self.review()
+        self.write('proxy/mode.txt', 'no-finish')
+        code, out = self.job('quote', '--from-take', '1')
+        self.assertEqual(code, 1, out)
+        self.assertIn('cannot finish a draft', out)
+        self.write('proxy/mode.txt', 'ok')
+        quoted = self.ok('quote', '--from-take', '1')
+        self.assertIn('4212 compute units', quoted)
+        self.assertIn('finish of draft take 1', quoted)
+        finish = ['--finish', 'job-1', '--resolution', '4k']
+        self.assertEqual(self.calls('quote')[-1], ['quote', 'seedance-2.5', 'krea', *finish])
+        code, out = self.job('submit', '--take', '2')
+        self.assertEqual(code, 1, out)
+        self.assertIn('No approval is recorded', out)
+        self.assertEqual(len(self.calls('submit')), 1)
+        self.ok('approve', '--take', '2', '--by', 'owner: yes')
+        originals = {}
+        for name in ('job.json', 'status.json'):
+            with open(self.take(1, name), encoding='utf-8') as handle:
+                originals[name] = json.load(handle)
+            self.write(self.take(1, name), json.dumps({**originals[name], 'id': 'changed-job'}))
+        code, out = self.job('submit', '--take', '2')
+        self.assertEqual(code, 1, out)
+        self.assertIn('draft no longer matches', out)
+        self.assertEqual(len(self.calls('submit')), 1)
+        for name, original in originals.items():
+            self.write(self.take(1, name), json.dumps(original))
+        self.write('proxy/mode.txt', 'no-finish')
+        code, out = self.job('submit', '--take', '2')
+        self.assertEqual(code, 1, out)
+        self.assertIn('cannot finish a draft', out)
+        self.write('proxy/mode.txt', 'ok')
+        self.ok('submit', '--take', '2')
+        self.assertEqual(self.calls('submit')[-1], ['submit', 'seedance-2.5', 'krea', '--max-units', '4212.00', '--confirm-charge', *finish])
+        self.assertEqual(self.job('submit', '--take', '2')[0], 1)
+        self.assertEqual(len(self.calls('submit')), 3)  # draft, refused finish, accepted finish
+        os.makedirs(os.path.join(self.root, 'clips'))
+        self.write('clips/TST_mara_take2_4k.mp4', 'already saved')
+        self.assertIn('clips/TST_mara_take2_4k.mp4', self.ok('collect', '--take', '2'))
+        with open(self.take(2, 'job.json'), encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle)['settings'], {'finish': {'from_take': 1, 'job_id': 'job-1'}, 'resolution': '4k'})
+        self.ok('quote', '--from-take', '1')
+        self.ok('approve', '--take', '3', '--by', 'owner: yes')
+        code, out = self.job('submit', '--take', '3')
+        self.assertEqual(code, 1, out)
+        self.assertIn('collect and review', out)
+        self.assertEqual(len(self.calls('submit')), 3)
+        self.write(self.take(2, 'review.md'), 'Answer: checked\n' * 10 + 'Verdict: use whole')
+        self.write('proxy/mode.txt', 'uncertain')
+        code, out = self.job('submit', '--take', '3')
+        self.assertEqual(code, 1, out)
+        self.assertIn('OUTCOME UNKNOWN', out)
+        self.assertEqual(self.job('submit', '--take', '3')[0], 1)
+        self.assertEqual(len(self.calls('submit')), 4)
+
+    def test_draft_records_must_describe_the_same_take(self):
+        self.draft(); self.review()
+        for name, patch, message in (
+                ('quote.json', {'settings': {'resolution': '480p'}}, 'draft again'),
+                ('job.json', {'seconds': 12}, 'draft again'),
+                ('status.json', {'id': 'another-job'}, 'completed'),
+                ('status.json', {'status': 'scheduled'}, 'completed'),
+                ('job.json', {'at': None}, 'sent time')):
+            with open(self.take(1, name), encoding='utf-8') as handle:
+                original = json.load(handle)
+            self.write(self.take(1, name), json.dumps({**original, **patch}))
+            self.refused(message, '--from-take', '1')
+            self.write(self.take(1, name), json.dumps(original))
+
+    def test_finish_requires_a_sent_completed_reviewed_current_draft(self):
+        self.draft()
+        self.refused('--from-take')
+        self.refused('not with --draft', '--draft', '--from-take', '1')
+        self.refused('sent draft', '--from-take', '9')
+        self.refused('completed', '--from-take', '1')
+        self.ok('collect', '--take', '1', '--no-download')
+        self.refused('review', '--from-take', '1')
+        self.review()
+        with open(self.take(1, 'job.json'), encoding='utf-8') as handle:
+            job = json.load(handle)
+        for patch, words in (({'settings': {'resolution': '480p'}}, 'sent draft'), ({'at': '2000-01-01T00:00:00Z'}, 'seven days'), ({'id': ''}, 'sent draft')):
+            self.write(self.take(1, 'job.json'), json.dumps({**job, **patch}))
+            self.refused(words, '--from-take', '1')
+        self.write(self.take(1, 'job.json'), json.dumps(job))
+        image(os.path.join(self.root, 'plates', 'kitchen.png'), '1280x720')
+        self.save()
+        self.refused('draft again', '--from-take', '1')
+        self.ok('upload')
+        self.refused('draft again', '--from-take', '1')
+        image(os.path.join(self.root, 'plates', 'kitchen.png'), '1920x1080')
+        self.write('prompts/01_mara.txt', SCENE.replace('she stirs.', 'she stirs twice.'))
+        self.save()
+        self.refused('draft again', '--from-take', '1')
 
 
 class JobTest(Fixture):
@@ -716,6 +857,34 @@ class CreativeGateTest(Fixture):
         status, output = self.status("--require", "creative")
         self.assertEqual(status, 1, output)
         self.assertIn(words, output)
+
+    def test_keeper_requires_a_valid_choice_and_the_users_words(self):
+        valid = self.manifest.pop("keeper")
+        self.blocked("keeper")
+        for value in (None, [], 42):
+            self.manifest["keeper"] = value
+            self.blocked("keeper")
+        for key, invalid in (("mode", "auto"), ("resolution", "4k"), ("asked", " 123456789 ")):
+            for value in (None, [], 42, invalid):
+                self.manifest["keeper"] = {**valid, key: value}
+                self.blocked(f"keeper.{key}")
+            self.manifest["keeper"] = {k: v for k, v in valid.items() if k != key}
+            self.blocked(f"keeper.{key}")
+        self.manifest["keeper"] = {**valid, "mode": "finish-draft"}
+        self.blocked("keeper.resolution")
+        self.assertEqual(self.job("upload")[0], 1)
+        self.assertEqual(self.job("quote", "--draft")[0], 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_each_keeper_field_reopens_creative(self):
+        self.manifest["keeper"]["resolution"] = "1080p"
+        self.save()
+        for key, value in (("mode", "finish-draft"), ("resolution", "4k"), ("asked", "owner later: keep that shot")):
+            self.assertEqual(script("film.py", "approve", self.film, "creative", "--by", "owner now: yes")[0], 0)
+            self.raw(lambda data: data["keeper"].update({key: value}))
+            status, out = self.status("--require", "creative")
+            self.assertEqual(status, 1, out)
+            self.assertIn("changed after the approval", out)
 
     def test_the_idea_the_style_and_its_reason_are_required(self):
         self.manifest["idea"] = ""

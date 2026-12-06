@@ -1,7 +1,7 @@
 """Quote, send and collect one take of one scene, with a record of every step.
 
     python scene_job.py upload  --film FILM.json [--scene ID]
-    python scene_job.py quote   --film FILM.json --scene ID [--draft | --resolution 720p]
+    python scene_job.py quote   --film FILM.json --scene ID [--draft | --from-take N]
     python scene_job.py approve --film FILM.json --scene ID --take N --by "who, when, their words"
     python scene_job.py submit  --film FILM.json --scene ID --take N
     python scene_job.py collect --film FILM.json --scene ID --take N
@@ -45,7 +45,6 @@ import film as gates  # noqa: E402
 import scenefile  # noqa: E402
 
 MODEL, ROUTE = "seedance-2.5", "krea"
-RESOLUTIONS = ["480p", "720p", "1080p"]
 QUOTE_MINUTES = 60
 BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "krea_bridge.cjs")
 # After these answers nothing was sent. Any other failure of a send leaves the outcome unknown.
@@ -164,11 +163,53 @@ def references_of(movie, scene) -> list[tuple[str, str]]:
     return urls
 
 
-def settings_of(args) -> dict:
-    return {"draft": True} if args.draft else {"resolution": args.resolution}
+def draft_source(movie, scene, number, body, refs) -> dict:
+    folder = take_folder(movie, scene['id'], number)
+
+    def record(name):
+        try:
+            value = read_json(os.path.join(folder, name))
+        except (OSError, ValueError):
+            value = None
+        return value if isinstance(value, dict) else {}
+
+    job, quote, status = record('job.json'), record('quote.json'), record('status.json')
+    if not gates.words_of(job.get('id')) or job.get('settings') != {'draft': True}:
+        raise Stop('Pick a sent draft of this scene, or draft again.')
+    if status.get('status') != 'completed' or status.get('id') != job['id']:
+        raise Stop('Collect the completed draft before finishing it.')
+    if ', reviewed:' not in gates.take_state(folder):
+        raise Stop('Complete the review and ask the user to pick a draft.')
+    try:
+        sent = datetime.datetime.strptime(job['at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+        age = datetime.datetime.now(datetime.timezone.utc) - sent
+    except (KeyError, TypeError, ValueError):
+        raise Stop('The sent time is missing or unreadable; draft again.') from None
+    if not datetime.timedelta() <= age < datetime.timedelta(days=7):
+        raise Stop('Only drafts sent less than seven days ago can be finished; draft again.')
+    if (quote.get('settings') != job['settings'] or job.get('seconds') != scene['seconds'] or
+            quote.get('fingerprint') != fingerprint(body, refs, job['settings'], job['seconds'])):
+        raise Stop('The scene no longer matches the picked draft; draft again.')
+    return {'from_take': number, 'job_id': job['id']}
+
+
+def keeper_settings(movie, scene, resolution, source, body, refs) -> dict:
+    keeper = movie.data.get('keeper')
+    if not isinstance(keeper, dict) or resolution is not None and resolution != keeper.get('resolution'):
+        raise Stop("The keeper resolution is the user's choice. Change it at the creative gate.")
+    settings = {'resolution': keeper.get('resolution')}
+    if keeper.get('mode') == 'finish-draft':
+        if source is None:
+            raise Stop('Use --from-take N to name the reviewed draft the user picked.')
+        settings['finish'] = draft_source(movie, scene, source, body, refs)
+    elif keeper.get('mode') != 'new-take' or source is not None:
+        raise Stop('For new-take, omit --from-take. To finish a draft, change the choice at the creative gate.')
+    return settings
 
 
 def job_options(scene, urls: list[str], settings: dict) -> list[str]:
+    if "finish" in settings:
+        return ["--finish", settings["finish"]["job_id"], "--resolution", settings["resolution"]]
     options = ["--duration", str(int(scene["seconds"]))]
     for url in urls:
         options += ["--reference", url]
@@ -217,13 +258,25 @@ def cmd_quote(args) -> int:
     if blocked:
         raise Stop(f"No quote: {blocked}")
     root = dshproxy_root(args)
-    refs, settings, body = references_of(movie, scene), settings_of(args), prompt_body(movie, scene)
+    if args.draft and args.from_take is not None:
+        raise Stop('Use --from-take only for a keeper, not with --draft.')
+    body = prompt_body(movie, scene)
+    try:
+        refs = references_of(movie, scene)
+    except Stop as stop:
+        if args.from_take is not None:
+            raise Stop(f'{stop} If the scene changed, draft again.') from None
+        raise
+    settings = {'draft': True} if args.draft else keeper_settings(movie, scene, args.resolution, args.from_take, body, refs)
     urls = [url for url, _ in refs]
     takes = movie.takes(scene["id"])
     open_take = next((n for n, folder in takes if not closed(folder)), None)
     number = open_take if open_take is not None else (takes[-1][0] + 1 if takes else 1)
-    answer = bridge(root, ["quote", MODEL, ROUTE, "--prompt", body, *job_options(scene, urls, settings)])
+    prompt = [] if "finish" in settings else ["--prompt", body]
+    answer = bridge(root, ["quote", MODEL, ROUTE, *prompt, *job_options(scene, urls, settings)])
     if not answer.get("ok"):
+        if "finish" in settings and answer.get("code") == "KREA_BAD_REQUEST":
+            raise Stop("This DSHProxy cannot finish a draft yet. Use a build with --finish.")
         raise Stop(f"The quote was refused ({answer.get('code')}): {answer.get('message')}. Nothing was generated or charged.")
     data = answer["data"]
     folder = take_folder(movie, scene["id"], number)
@@ -239,6 +292,8 @@ def cmd_quote(args) -> int:
     }
     write_json(os.path.join(folder, "quote.json"), quote)
     what = "draft (480p)" if settings.get("draft") else settings["resolution"]
+    if 'finish' in settings:
+        what += f" (finish of draft take {settings['finish']['from_take']})"
     print(f"{scene['id']} take {number}: {quote['units']} compute units for {scene['seconds']} s at {what}"
           f"{' (estimate)' if quote['estimated'] else ''}; {quote['available_units']} available; affordable: {quote['affordable']}")
     print("Nothing was generated or charged. Show this to the user and ask before `approve` and `submit`.")
@@ -256,6 +311,11 @@ def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str]]:
     urls = [url for url, _ in refs]
     if quote.get("fingerprint") != fingerprint(body, refs, quote.get("settings", {}), scene["seconds"]):
         raise Stop("The prompt, the references or the settings changed since the quote. Quote again and ask again.")
+    settings = quote['settings']
+    if not settings.get('draft'):
+        source = settings.get('finish', {}).get('from_take')
+        if settings != keeper_settings(movie, scene, settings.get('resolution'), source, body, refs):
+            raise Stop('The picked draft no longer matches this quote. Quote again and ask again.')
     if not isinstance(quote.get("units"), (int, float)) or quote["units"] <= 0 or quote.get("affordable") is not True:
         raise Stop("The quote has no usable amount, or the balance does not cover it.")
     return quote, body, urls
@@ -314,10 +374,13 @@ def cmd_submit(args) -> int:
     cap = cap_of(quote["units"])
     # From here on, whatever happens, the take stays closed unless Krea says it sent nothing.
     write_json(claim, {"at": now(), "cap": cap, "fingerprint": quote["fingerprint"]})
-    answer = bridge(root, ["submit", MODEL, ROUTE, "--max-units", cap, "--confirm-charge", *job_options(scene, urls, quote["settings"]), body], timeout=240)
+    prompt = [] if "finish" in quote["settings"] else [body]
+    answer = bridge(root, ["submit", MODEL, ROUTE, "--max-units", cap, "--confirm-charge", *job_options(scene, urls, quote["settings"]), *prompt], timeout=240)
     if not answer.get("ok"):
         if answer.get("code") in NOT_SENT:
             os.remove(claim)
+            if "finish" in quote["settings"] and answer.get("code") == "KREA_BAD_REQUEST":
+                raise Stop("This DSHProxy cannot finish a draft yet. Nothing was charged; use a build with --finish.")
             raise Stop(f"Not sent ({answer.get('code')}): {answer.get('message')}. Nothing was charged.")
         write_json(os.path.join(folder, "submit_started.json"), {"at": now(), "cap": cap, "fingerprint": quote["fingerprint"], "outcome": "unknown", "code": answer.get("code"), "message": answer.get("message")})
         raise Stop("OUTCOME UNKNOWN. The job may have been sent. Do not send again: ask the user to check their Krea history.")
@@ -398,7 +461,8 @@ def main(argv: list[str]) -> int:
     quote = common("quote")
     kind = quote.add_mutually_exclusive_group()
     kind.add_argument("--draft", action="store_true", help="Krea's 480p draft, to test a prompt cheaply")
-    kind.add_argument("--resolution", choices=RESOLUTIONS, default="720p")
+    kind.add_argument("--resolution", help="must match the choice at the creative gate")
+    quote.add_argument("--from-take", type=int, help="the reviewed draft to finish")
     approve = common("approve", take=True)
     approve.add_argument("--by", required=True, help='who approved, when, and their words')
     common("submit", take=True)

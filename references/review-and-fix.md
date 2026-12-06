@@ -4,18 +4,23 @@
 
 Every paid step follows the same five commands. Nothing here is skipped or reordered; the scripts refuse.
 
-1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea.
+1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea (only the draft job id and resolution for a finish).
 2. `scene_job.py upload` puts the scene's sheet and plate in the Krea workspace. It needs the `plates` gate.
-3. `scene_job.py quote --draft` (or `--resolution 720p`) asks Krea what the take costs. It needs the `prompts` gate.
+3. `scene_job.py quote --draft` (for the keeper flags, see below) asks Krea what the take costs. It needs the `prompts` gate.
 4. ✋ **Show the user the quote and the take:** scene, seconds, draft or resolution, units, balance. Wait for their answer.
 5. `scene_job.py approve --by "<who, when, their words>"` records that answer, bound to this quote. Run it only after the user said yes to this quote, and write their words. A changed prompt, reference or setting, or a new quote, cancels it.
 6. `scene_job.py submit` sends the take once, with the quote as the spending cap. It refuses while an earlier paid take is not yet collected and reviewed. `scene_job.py collect` waits and saves the clip under `clips/`.
 
-**With the Harness tools.** When `video_upload` is among your tools, steps 2 to 6 are tool calls instead: `video_upload`, `video_quote`, `video_submit`, `video_status` (`route-and-model.md`, "The scene route through the Harness tools"). The tools ask the user themselves, so steps 1, 4 and 5 fall away; the gates, the one-take-at-a-time order and the review do not.
+**With the Harness tools.** When the tools support the chosen keeper and `video_upload` is available, steps 2 to 6 are tool calls instead: `video_upload`, `video_quote`, `video_submit`, `video_status` (`route-and-model.md`, "The scene route through the Harness tools"). The tools ask the user themselves, so steps 1, 4 and 5 fall away; the gates, the one-take-at-a-time order and the review do not.
 
 If `submit` prints **OUTCOME UNKNOWN**, the take is closed. Do not try again; ask the user to check their Krea history, and write what they found into `outcome.txt` in the take's folder. A new take needs a new quote and a new approval.
 
-**Draft or 720p.** A draft is Krea's 480p version at under half the price. Use it to test a new prompt, plate or lighting style, and judge only blocking, timing, light and whether lines are spoken. Faces are small at 480p and mouths look rubbery; that is not a finding. A keeper is a 720p take, which is a new roll of the same prompt, because a draft cannot be rendered up through this route.
+**Draft, then the keeper.** Start every take as a 480p draft. Judge only blocking, timing, light and whether lines are spoken. Faces are small at 480p and mouths look rubbery; that is not a finding. Ask the user to pick a reviewed draft. Follow `keeper.mode` in the approved manifest:
+
+- `finish-draft`: use the script for the draft as well as the keeper so the draft's quote and job id are on file. Run `scene_job.py quote --film <film.json> --scene ID --from-take N`, where N is the picked draft. Finish within seven days. The keeper is the same shot.
+- `new-take`: run `scene_job.py quote --film <film.json> --scene ID`. The quote is for a different take of the prompt at the chosen resolution.
+
+Show the keeper quote and ask for approval of that separate charge. Only after a yes, run `approve`, `submit` and `collect` with the new take number. Review its clip too. If a finish is unavailable, stop; never substitute a new take.
 
 **Order.** The scene most likely to fail first, alone. The others only after it is reviewed.
 

@@ -23,6 +23,31 @@ FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "r
 PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}'
 CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
 M = [
+ # ---- the user's keeper choice and the picked draft ----
+ ("K01 missing keeper accepted", G, 'out["creative"].append("Ask the user how to render keepers and record the choice in keeper.")', 'pass'),
+ ("K02 invalid mode accepted", G, 'out["creative"].append("Set keeper.mode to finish-draft or new-take.")', 'pass'),
+ ("K03 invalid resolution accepted", G, 'if keeper.get("resolution") not in sizes:', 'if False:'),
+ ("K04 short answer accepted", G, 'if len(words_of(keeper.get("asked"))) < 10:', 'if len(words_of(keeper.get("asked"))) < 9:'),
+ ("K05 keeper not bound to creative approval", G, '"keeper": data.get("keeper"),', ''),
+ ("K06 every keeper priced at 720p", J, "settings = {'resolution': keeper.get('resolution')}", "settings = {'resolution': '720p'}"),
+ ("K07 resolution override accepted", J, "resolution is not None and resolution != keeper.get('resolution')", 'False'),
+ ("K08 finish without a source becomes a new take", J, "raise Stop('Use --from-take N to name the reviewed draft the user picked.')", 'return settings'),
+ ("K09 source silently ignored in new-take mode", J, "or source is not None:", ':'),
+ ("K10 finish a job that was not a draft", J, "or job.get('settings') != {'draft': True}", ''),
+ ("K11 finish without a job id", J, "not gates.words_of(job.get('id')) or ", ''),
+ ("K12 accept a status for another job", J, " or status.get('id') != job['id']", ''),
+ ("K13 finish without completion", J, "status.get('status') != 'completed' or ", ''),
+ ("K14 finish without review", J, "if ', reviewed:' not in gates.take_state(folder):", 'if False:'),
+ ("K15 ignore seven-day expiry", J, 'age < datetime.timedelta(days=7)', 'age < datetime.timedelta(days=70000)'),
+ ("K16 trust mismatched draft settings", J, "quote.get('settings') != job['settings'] or ", ''),
+ ("K17 ignore the sent job's length", J, "job.get('seconds') != scene['seconds'] or\n            quote.get('fingerprint') != fingerprint(body, refs, job['settings'], job['seconds'])", "quote.get('fingerprint') != fingerprint(body, refs, job['settings'], scene['seconds'])"),
+ ("K18 skip the draft fingerprint", J, "quote.get('fingerprint') != fingerprint(body, refs, job['settings'], job['seconds'])", 'False'),
+ ("K19 silently quote a draft instead of a finish", J, 'if args.draft and args.from_take is not None:', 'if False:'),
+ ("K20 send a quote after the keeper choice changed", J, "if not settings.get('draft'):", 'if False:'),
+ ("K21 quote omits unsupported finish explanation", J, 'if "finish" in settings and answer.get("code") == "KREA_BAD_REQUEST":', 'if False:'),
+ ("K22 send omits unsupported finish explanation", J, 'if "finish" in quote["settings"] and answer.get("code") == "KREA_BAD_REQUEST":', 'if False:'),
+ ("K23 changed source job still sent", J, "if settings != keeper_settings(movie, scene, settings.get('resolution'), source, body, refs):", "if keeper_settings(movie, scene, settings.get('resolution'), source, body, refs) is None:"),
+ ("K24 stale file does not prompt a fresh draft", J, "if args.from_take is not None:", 'if False:'),
  # ---- the job driver ----
  ("J01 send without an approval", J, 'raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")', "pass"),
  ("J02 approval not bound to the quote", J, 'if approval.get("fingerprint") != quote["fingerprint"] or approval.get("units") != quote["units"]:', "if False:"),

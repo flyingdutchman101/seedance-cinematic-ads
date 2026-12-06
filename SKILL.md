@@ -20,14 +20,14 @@ When the user says what they want, create a film folder and walk the path below 
 | | Scene route (default) | Text-only route |
 |---|---|---|
 | Use for | a film whose people and places must stay the same | a film designed so nothing has to match |
-| Sends | a prompt, a character sheet, a location plate; 4 to 30 s; draft or 480p to 1080p | a prompt; five seconds |
-| Through | the Harness tools when `video_upload` is among them, otherwise `scripts/scene_job.py`; both need a DSHProxy build with scene jobs (`references/route-and-model.md`) | the `video_submit` tool |
+| Sends | a prompt, a character sheet, a location plate; 4 to 30 s; draft or new take up to 1080p; finish by job id at 1080p or 4K | a prompt; five seconds |
+| Through | the Harness tools when available and able to honor the keeper choice, otherwise `scripts/scene_job.py`; both need a DSHProxy build with scene jobs (`references/route-and-model.md`) | the `video_submit` tool |
 | Read | this file, then the stage files below | `references/clip-prompts.md`, `references/film-craft.md` |
 
 ## Hard rules
 
 1. ✋ **No paid step without a quote the user has seen and approved.** One job at a time. Never send a take twice; if an outcome is unknown, stop and ask the user to check their Krea history.
-2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea. Both are free; ask before the first of each in a film all the same.
+2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea (for a finish, only the draft job id and resolution). Both are free; ask before the first of each in a film all the same.
 3. **An approval is the user's, never yours.** Run `film.py approve` or `scene_job.py approve` only after the user said yes in this conversation, to this gate or this quote, and record their words. If they have not answered, the gate stays open.
 4. **No stage starts before the gate in front of it passes.** `scripts/film.py status` is the judge, not memory.
 5. **People start from real photos** with rights on file. The film shows a new face that keeps the photos' age, skin, build and hair. No real person's likeness, no public figures.
@@ -45,12 +45,12 @@ Each stage ends at a gate. A gate passes when its checks pass and the user's app
 |---|---|---|---|
 | 0 | Set up | `python scripts/film.py init <dir> --code X --title "..."` | |
 | 1 | Brief | Fill `brief.md` from the user's request and materials, a source on every line. | `brief` ✋ |
-| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
+| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Ask how to render keepers and at which resolution; record the user's words. Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
 | 3 | Casting | Two or three real photos of one person per character, rights noted, a board for the user's pick; write each bible from the photos; name two identifying details (`references/cast-and-sheets.md`). | `casting` ✋ |
 | 4 | Sheets | One three-panel sheet per character, two takes, likeness check, pad to 2.4:1. | `sheets` ✋ |
 | 5 | Plates | One empty 16:9 plate per place, designed as a film set and lit in the approved style (`references/locations-and-plates.md`). | `plates` ✋ |
 | 6 | Prompts | One scene file per scene from `templates/scene.txt` (`references/scene-prompts.md`), holding the approved script and cut plan. Lint, then read the warnings. | `prompts` ✋ |
-| 7 | Generate | Per scene: ✋ ask, upload, quote, ✋ ask, approve, submit, collect. A draft first when the prompt or the plate is new; the scene most likely to fail goes first, alone. | a quote and approval per take |
+| 7 | Generate | Per scene: ✋ ask, upload, quote, ✋ ask, approve, submit, collect. Draft first, riskiest scene alone. Review; ask which draft to keep. Quote and approve its finish or a new take as the manifest specifies. | a quote and approval per take |
 | 8 | Review | `review_clip.py` on every take; answer every line of its `review.md`; add an entry to `references/findings.md`. The next take is not sent until this is done. | review complete |
 | 9 | Fix | Cheapest first: trim, then one changed sentence, then a new plate or style. After three failed takes of one scene, redesign it (`references/review-and-fix.md`). | |
 | 10 | Edit | Fill `edit-plan.md` from the delivered clips, never from the prompts (`references/post.md`). | |
@@ -68,7 +68,7 @@ python scripts/film.py pad <sheet.png> <out.png>
 python scripts/film.py board <out.jpg> <image> <image> ...
 python scripts/lint_prompt.py --look <look.txt> --references 2 <scene.txt>
 python scripts/scene_job.py upload  --film <film.json> [--scene ID]
-python scripts/scene_job.py quote   --film <film.json> --scene ID [--draft | --resolution 720p]
+python scripts/scene_job.py quote   --film <film.json> --scene ID [--draft | --from-take N]
 python scripts/scene_job.py approve --film <film.json> --scene ID --take N --by "<who, when, their words>"
 python scripts/scene_job.py submit  --film <film.json> --scene ID --take N
 python scripts/scene_job.py collect --film <film.json> --scene ID --take N
@@ -80,7 +80,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 ## What the scripts cannot do yet
 
 - **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
-- **Finishing a draft.** A 480p draft cannot be rendered up; a keeper at 720p is a new take of the same prompt.
+- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that supports `--finish`. The Harness tools cannot finish drafts. Finishing has been tested against a stub only.
 - **Listening.** Nothing transcribes speech. Someone has to listen to every take.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
 

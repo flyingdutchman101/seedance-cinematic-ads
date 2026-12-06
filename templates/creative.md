@@ -58,6 +58,10 @@ Words the viewer reads (captions, cards, end line): <...>. Each claim and number
 
 Family and arc: <the film's light in one sentence; its two states and the moment the light changes>.
 
+## Keeper
+
+<Finish the picked draft or make a different take? Which resolution? Record who answered, when, and their words.>
+
 ## Look
 
 The film's `look.txt` in one sentence, and what makes it different from the default: <...>.

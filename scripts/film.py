@@ -246,6 +246,19 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
         with open(creative, encoding="utf-8-sig") as handle:
             if SLOT.search(handle.read()):
                 out["creative"].append("the creative file still has an unfilled <slot>")
+    keeper = data.get("keeper")
+    if not isinstance(keeper, dict):
+        out["creative"].append("Ask the user how to render keepers and record the choice in keeper.")
+    else:
+        mode = keeper.get("mode")
+        if mode not in ("finish-draft", "new-take"):
+            out["creative"].append("Set keeper.mode to finish-draft or new-take.")
+        else:
+            sizes = ("1080p", "4k") if mode == "finish-draft" else ("480p", "720p", "1080p")
+            if keeper.get("resolution") not in sizes:
+                out["creative"].append(f"For {mode}, set keeper.resolution to one of {', '.join(sizes)}.")
+        if len(words_of(keeper.get("asked"))) < 10:
+            out["creative"].append("In keeper.asked record who answered, when, and their words.")
     for key, least in (("idea", 20), ("style", 10), ("style_reason", 20)):
         if len(words_of(data.get(key))) < least:
             out["creative"].append(f'the manifest has no "{key}"')
@@ -422,6 +435,7 @@ def creative_fields(film: Film) -> dict:
     data = film.data
     pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in objects(data, key)]  # noqa: E731
     return {"idea": data.get("idea"), "style": data.get("style"), "style_reason": data.get("style_reason"),
+            "keeper": data.get("keeper"),
             "characters": pick("characters", ("id", "name", "role")),
             "locations": pick("locations", ("id", "description", "light")),
             "scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}
