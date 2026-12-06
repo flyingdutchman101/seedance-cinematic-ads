@@ -685,21 +685,21 @@ class TranscriptReviewTest(unittest.TestCase):
     def test_match_order_coverage_extra_speech_and_late_start(self):
         scene = '''SCENE CONTEXT
 THE TAKE · 0–10 s
-0–1 she walks. 1–3 she says "Five green P-B-X lights blink." 3–5 she says "Close that side door." 5–7 she turns.
+0–1 she walks. 1–3 she says "Five green C-R-M lights blink." 3–5 she says "Close that side door." 5–7 she turns.
 DIALOGUE
-Guide: "Five green P-B-X lights blink."
+Guide: "Five green C-R-M lights blink."
 Guest: "Close that side door." "Walk down those stairs."
 '''
-        flags, md = self.heard(scene, (1.76, "5 green PBX lights!"), (3.75, "Close door."), (6.25, "Stairs those down walk!"))
-        self.assertIn('guide: "Five green P-B-X lights blink." — **heard** at 1.76 s', md)
+        flags, md = self.heard(scene, (1.76, "5 green CRM lights!"), (3.75, "Close door."), (6.25, "Stairs those down walk!"))
+        self.assertIn('guide: "Five green C-R-M lights blink." — **heard** at 1.76 s', md)
         self.assertIn('guest: "Close that side door." — **partly heard** at 3.75 s', md)
         self.assertIn('guest: "Walk down those stairs." — **not heard**', md)
-        self.assertIn('1.76–2.16 s: 5 green PBX lights!', md)
+        self.assertIn('1.76–2.16 s: 5 green CRM lights!', md)
         self.assertIn('**extra speech**', md)
         self.assertIn('a scripted line was partly heard: "Close that side door."', flags)
         self.assertIn('a scripted line was not heard: "Walk down those stairs."', flags)
         self.assertIn('speech was heard that is not in the script: "Stairs those down walk!" at 6.25 s', flags)
-        self.assertIn('"Five green P-B-X lights blink." starts at 1.76 s; it is written for 1 s', flags)
+        self.assertIn('"Five green C-R-M lights blink." starts at 1.76 s; it is written for 1 s', flags)
         self.assertFalse(any('"Close that side door." starts' in flag for flag in flags))
 
     def test_no_segments_with_a_script(self):

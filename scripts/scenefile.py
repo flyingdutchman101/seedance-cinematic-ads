@@ -198,5 +198,5 @@ def ranges(text: str) -> list[tuple[float, float, int]]:
 
 
 def spoken_words(line: str) -> int:
-    """Words as they are said: "three-point-eight" and "P-B-X" count three each."""
+    """Words as they are said: "three-point-eight" and "C-R-M" count three each."""
     return len([w for w in re.split(r"[\s\-–—…]+", re.sub(r"[^\w\s\-–—…']", "", line)) if w])
