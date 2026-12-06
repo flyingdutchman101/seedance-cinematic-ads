@@ -136,6 +136,7 @@ def read_transcript(raw: bytes) -> dict:
                 isinstance(s, dict) and time(s.get("start")) and time(s.get("end")) and s["start"] <= s["end"] and
                 text(s.get("text")) and isinstance(s.get("words"), list) and all(
                     isinstance(w, dict) and time(w.get("t")) and text(w.get("text")) for w in s["words"])
+                and spoken_tokens(' '.join(w['text'] for w in s['words'])) == spoken_tokens(s['text'])
                 for s in segments)):
             return data
     return unavailable("invalid-output")
@@ -174,31 +175,46 @@ NUMBER_WORDS = dict(zip("zero one two three four five six seven eight nine ten e
                         [*range(21), *range(30, 100, 10)]))
 
 
-def spoken_tokens(line: str) -> list[str]:
-    clean = re.sub(r"[^\w\s]", "", line.lower())
-    clean = re.sub(r"\b[a-z](?:\s+[a-z]\b)+", lambda m: "".join(m.group().split()), clean)
-    return [str(NUMBER_WORDS.get(word, word)) for word in clean.split()]
+def compound(tens, units):
+    high, low = NUMBER_WORDS.get(tens, 0), NUMBER_WORDS.get(units, 0)
+    if high >= 20 and high % 10 == 0 and 1 <= low <= 9:
+        return str(high + low)
+    return None
 
 
-def timed_words(segment):
-    """Keep the original spelling and first word time beside each normalised token."""
-    words = [(piece, w['t']) for w in segment['words'] for piece in w['text'].split()]
-    if not words:  # Some recognisers give only segment times.
-        words = [(piece, segment['start']) for piece in segment['text'].split()]
-    tokens = []
+def normalised(words):
+    """(normalised token, original text, first word time, source word count)."""
+    clean = [re.sub(r'[^\w-]', '', w.lower()) for w, _ in words]
     i = 0
     while i < len(words):
         start = i
+        word = clean[i]
         i += 1
-        def letter(index):
-            return re.fullmatch('[a-z]', re.sub(r'[^\w]', '', words[index][0]), re.I)
-        if letter(start):
-            while i < len(words) and letter(i):
+        parts = word.split('-')
+        number = compound(*parts) if len(parts) == 2 else None
+        if number is None and i < len(words):
+            number = compound(word, clean[i])
+            if number is not None:
                 i += 1
-        raw = ' '.join(w for w, _ in words[start:i])
-        norm = spoken_tokens(raw)
-        tokens.append((''.join(norm), raw, words[start][1], i - start))
-    return tokens
+        if number is not None:
+            token = number
+        elif re.fullmatch('[a-z]', word):
+            while i < len(words) and re.fullmatch('[a-z]', clean[i]):
+                i += 1
+            token = ''.join(clean[start:i])
+        else:
+            word = word.replace('-', '')
+            token = str(NUMBER_WORDS.get(word, word))
+        if token:
+            yield token, ' '.join(w for w, _ in words[start:i]), words[start][1], i - start
+
+
+def spoken_tokens(line: str) -> list[str]:
+    return [w[0] for w in normalised([(piece, None) for piece in line.split()])]
+
+
+def timed_words(segment):
+    return list(normalised([(piece, w['t']) for w in segment['words'] for piece in w['text'].split()]))
 
 
 def alignment(line, segment, used, lo, hi):
@@ -244,6 +260,30 @@ def written_starts(prompt: str) -> dict:
     return starts
 
 
+def assign_words(script, segments, tokens):
+    """Reserve each source position once; presentation stays in script order."""
+    windows = []
+    for i, segment in enumerate(segments):
+        positions = [(i, k) for k in range(len(tokens[i]))]
+        windows.append(positions)
+        # First setting: join at most two neighbouring segments, less than 1.5 s apart.
+        if i + 1 < len(segments) and segment['start'] <= segments[i + 1]['start'] < segment['end'] + 1.5:
+            windows.append(positions + [(i + 1, k) for k in range(len(tokens[i + 1]))])
+    lines = [spoken_tokens(text) for _, text in script]
+    used, matches = set(), {}
+    for index in sorted(range(len(lines)), key=lambda n: -len(lines[n])):
+        best, selected = (0, 0), []
+        for window in windows:
+            segment = [tokens[i][k] for i, k in window]
+            taken = {j for j, pos in enumerate(window) if pos in used}
+            level, positions = line_match(lines[index], segment, taken)
+            if level and (level, len(positions)) > best:
+                best, selected = (level, len(positions)), [window[j] for j in positions]
+        used.update(selected)
+        matches[index] = best[0], selected[0] if selected else None
+    return matches, used
+
+
 def compare_speech(heard: dict, prompt: str | None, flags: list[str]) -> list[str]:
     if not heard["ok"]:
         return [f"No transcript: {heard['reason']}. Someone has to listen to this take."]
@@ -257,22 +297,17 @@ def compare_speech(heard: dict, prompt: str | None, flags: list[str]) -> list[st
             flags.append(f"the script has {len(script)} line(s) and no speech was heard")
         if segments and not script:
             flags.append("the script has no lines and speech was heard (the model can invent words: listen)")
-        used = [set() for _ in segments]
+        matches, used = assign_words(script, segments, tokens)
         latest = None
-        for speaker, line in script:
+        for index, (speaker, line) in enumerate(script):
             planned = starts[line].pop(0) if starts.get(line) else None
-            words = spoken_tokens(line)
-            matches = [(level, len(pos), -i, pos) for i, segment in enumerate(tokens)
-                       for level, pos in [line_match(words, segment, used[i])]]
-            level, _, neg_idx, positions = max(matches, default=(0, 0, 0, ()))
-            idx = -neg_idx
+            level, first = matches[index]
             status = ('not heard', 'partly heard', 'heard')[level]
             if status != "heard":
                 flags.append(f'a scripted line was {status}: "{line}"')
             when = ""
             if status != "not heard":
-                used[idx].update(positions)
-                at = tokens[idx][positions[0]][2]
+                at = tokens[first[0]][first[1]][2]
                 if latest is not None and at < latest[0]:
                     flags.append(f'lines were heard in another order than the script: "{line}" at {at:g} s comes before "{latest[1]}" at {latest[0]:g} s')
                 else:
@@ -281,8 +316,8 @@ def compare_speech(heard: dict, prompt: str | None, flags: list[str]) -> list[st
                 if planned is not None and abs(at - planned) > 0.75:
                     flags.append(f'"{line}" starts at {at:g} s; it is written for {planned:g} s')
             rows.append(f'- {speaker}: "{line}" — **{status}**{when}')
-        for segment, taken in zip(tokens, used):
-            leftover = [w for i, w in enumerate(segment) if i not in taken]
+        for idx, segment in enumerate(tokens):
+            leftover = [w for i, w in enumerate(segment) if (idx, i) not in used]
             if leftover:
                 raw = ' '.join(w[1] for w in leftover)
                 phrase = f'"{raw}" at {leftover[0][2]:g} s'

@@ -45,6 +45,7 @@ import film as gates  # noqa: E402
 import scenefile  # noqa: E402
 
 MODEL, ROUTE = "seedance-2.5", "krea"
+BAD_JOB = "The take's record does not describe a job this script makes. Nothing was sent."
 QUOTE_MINUTES = 60
 BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "krea_bridge.cjs")
 # After these answers nothing was sent. Any other failure of a send leaves the outcome unknown.
@@ -209,16 +210,15 @@ def keeper_settings(movie, scene, resolution, source, body, refs) -> dict:
 
 def job_kind(movie, scene, settings, body, refs) -> str:
     """Check a recorded job against the current choice and, for a finish, the picked draft."""
-    refusal = "The take's record does not describe a job this script makes. Nothing was sent."
     if not isinstance(settings, dict):
-        raise Stop(refusal)
+        raise Stop(BAD_JOB)
     keys = set(settings)
     if keys == {'draft'} and settings['draft'] is True:
         return 'draft'
     keeper = movie.data.get('keeper')
     resolution = settings.get('resolution')
     if not isinstance(keeper, dict) or resolution != keeper.get('resolution'):
-        raise Stop(refusal)
+        raise Stop(BAD_JOB)
     if keys == {'resolution'} and keeper.get('mode') == 'new-take' and keeper.get('resolution') in ('480p', '720p', '1080p'):
         return 'new-take'
     if keys == {'finish', 'resolution'} and keeper.get('mode') == 'finish-draft' and keeper.get('resolution') in ('1080p', '4k'):
@@ -228,11 +228,11 @@ def job_kind(movie, scene, settings, body, refs) -> str:
             try:
                 draft = draft_source(movie, scene, source['from_take'], body, refs)
             except Stop as stop:
-                raise Stop(f'{refusal} {stop}') from None
+                raise Stop(f'{BAD_JOB} {stop}') from None
             if source['job_id'] != draft['job_id']:
-                raise Stop(f'{refusal} The picked draft no longer matches this quote.')
+                raise Stop(f'{BAD_JOB} The picked draft no longer matches this quote.')
             return 'finish'
-    raise Stop(refusal)
+    raise Stop(BAD_JOB)
 
 
 def job_options(movie, scene, settings, body, refs) -> list[str]:
@@ -345,6 +345,13 @@ def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str], list
     return quote, body, options, [url for url, _ in refs]
 
 
+def quote_time(quote):
+    try:
+        return datetime.datetime.strptime(quote['at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+    except (ValueError, KeyError, TypeError):
+        raise Stop('The quote time is missing or unreadable. Quote again and ask again.') from None
+
+
 def cmd_approve(args) -> int:
     movie, scene = load(args)
     if not args.by.strip():
@@ -353,9 +360,19 @@ def cmd_approve(args) -> int:
     folder = take_folder(movie, scene["id"], args.take)
     if closed(folder):
         raise Stop("This take was already sent, or a send of it was started. A new take needs a new quote.")
-    write_json(os.path.join(folder, "approval.json"), {"by": args.by.strip(), "at": now(), "fingerprint": quote["fingerprint"], "units": quote["units"]})
+    quote_time(quote)
+    approval = {"by": args.by.strip(), "at": now(), "take": args.take, "quote_at": quote["at"],
+                "fingerprint": quote["fingerprint"], "units": quote["units"]}
+    write_json(os.path.join(folder, "approval.json"), approval)
     print(f"recorded: {scene['id']} take {args.take}, {quote['units']} units, approved by: {args.by.strip()}")
     return 0
+
+
+def check_approval_binding(approval, quote, take):
+    if (not isinstance(approval, dict) or type(approval.get('take')) is not int or
+            approval['take'] != quote.get('take') or approval['take'] != take or
+            not gates.words_of(quote.get('at')) or approval.get('quote_at') != quote['at']):
+        raise Stop('This approval does not identify this take and quote; show the quote and run `approve` again.')
 
 
 def cmd_submit(args) -> int:
@@ -383,11 +400,12 @@ def cmd_submit(args) -> int:
         if not os.path.isfile(approval_path):
             raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")
         approval = read_json(approval_path)
-        if approval.get("fingerprint") != quote["fingerprint"] or approval.get("units") != quote["units"]:
-            raise Stop("The approval is for a different quote. Ask again.")
-        asked = datetime.datetime.strptime(quote["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        asked = quote_time(quote)
         if (datetime.datetime.now(datetime.timezone.utc) - asked).total_seconds() > QUOTE_MINUTES * 60:
             raise Stop(f"The quote is older than {QUOTE_MINUTES} minutes. Quote again and ask again.")
+        check_approval_binding(approval, quote, args.take)
+        if approval.get("fingerprint") != quote["fingerprint"] or approval.get("units") != quote["units"]:
+            raise Stop("The approval is for a different quote. Ask again.")
         pending = [item for item in waiting_for_review(movie) if not item.startswith(f"{scene['id']} take {args.take} ")]
         if pending:
             raise Stop("Not sent: collect and review what was already paid for first: " + "; ".join(pending))
@@ -431,12 +449,26 @@ def download(url: str, target: str) -> None:
         raise Stop(f"The clip could not be downloaded ({type(error).__name__}). The job is finished and paid; run `collect` again.") from None
 
 
+def clip_quality(settings):
+    """Filename-safe label from a completed job, independent of today's keeper choice."""
+    if isinstance(settings, dict):
+        if set(settings) == {'draft'} and settings['draft'] is True:
+            return 'draft480p'
+        if set(settings) in ({'resolution'}, {'resolution', 'finish'}) and settings['resolution'] in ('480p', '720p', '1080p', '4k'):
+            return settings['resolution']
+    raise Stop(BAD_JOB)
+
+
 def cmd_collect(args) -> int:
     movie, scene = load(args)
     folder = take_folder(movie, scene["id"], args.take)
     if not os.path.isfile(os.path.join(folder, "job.json")):
         raise Stop("This take has no job. Nothing to collect.")
     job = read_json(os.path.join(folder, "job.json"))
+    what = clip_quality(job.get('settings') if isinstance(job, dict) else None)
+    code = movie.data.get('code', 'FILM')
+    if not gates.IDENT.fullmatch(gates.words_of(code)) or not gates.IDENT.fullmatch(scene['id']):
+        raise Stop('The film or scene code cannot be used in a clip name.')
     root = dshproxy_root(args)
     started, last = time.time(), None
     while True:
@@ -450,8 +482,7 @@ def cmd_collect(args) -> int:
                 record = {"id": job["id"], "status": state, "at": now()}
                 if state == "completed":
                     record["output_url"] = answer["data"].get("outputUrl")
-                    what = "draft480p" if job["settings"].get("draft") else job["settings"].get("resolution", "")
-                    name = f"{movie.data.get('code', 'FILM')}_{scene['id']}_take{args.take}_{what}.mp4"
+                    name = f"{code}_{scene['id']}_take{args.take}_{what}.mp4"
                     target = os.path.join(movie.root, "clips", name)
                     if not args.no_download and record["output_url"]:
                         if os.path.isfile(target):

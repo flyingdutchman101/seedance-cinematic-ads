@@ -500,7 +500,7 @@ def gate_report(film: Film, scene_id: str | None = None) -> list[tuple[str, bool
                        else {'keeper'} if gate == 'brief' else set())
             for field in sorted(missing):
                 label = 'how keepers are rendered (keeper)' if field == 'keeper' else field
-                found[gate].append(f'the {gate} gate now also covers {label}, which this approval did not; ask the user and approve again')
+                found[gate].append(f'the {gate} gate covers {label}; this approval does not say that it did. Ask the user and approve again')
         out.append((gate, not found[gate] and bool(film.approval(gate)), found[gate], film.approval(gate)))
     return out
 

@@ -370,12 +370,20 @@ class KeeperJobTest(Fixture):
                            *({**finish, 'job_id': j} for j in ('', ' ', None, 1, 'JOB-1', 'other'))))):
             with self.subTest(settings=settings), self.assertRaisesRegex(jobs.Stop, 'does not describe a job.*Nothing was sent'):
                 kind(settings)
+        # True must be rejected as a type, not looked up as a take called True.
+        with self.assertRaisesRegex(jobs.Stop, r"Nothing was sent\.$"):
+            kind({'resolution': '4k', 'finish': {**finish, 'from_take': True}})
+        movie.data['keeper']['resolution'] = '1080p'
+        with self.assertRaisesRegex(jobs.Stop, 'does not describe a job'):
+            kind({'resolution': '1080p'})
+        movie.data['keeper']['resolution'] = '4k'
         with open(self.take(1, 'job.json'), encoding='utf-8') as handle:
             job = json.load(handle)
         for other in ({'resolution': '1080p'}, {'resolution': '4k', 'finish': finish}):
             self.write(self.take(1, 'job.json'), json.dumps({**job, 'settings': other}))
             with self.assertRaisesRegex(jobs.Stop, 'Nothing was sent'):
                 kind({'resolution': '4k', 'finish': finish})
+        self.write(self.take(1, 'job.json'), json.dumps(job))
         movie.data['keeper'].update(mode='new-take', resolution='1080p')
         self.assertEqual(kind({'resolution': '1080p'}), 'new-take')
         for settings in ({'resolution': '1080p', 'finish': finish}, {'resolution': '1080p', 'extra': 1},
@@ -383,6 +391,59 @@ class KeeperJobTest(Fixture):
             with self.assertRaisesRegex(jobs.Stop, 'Nothing was sent'):
                 kind(settings)
         self.assertEqual(len(self.calls('submit')), 1)  # Only the fixture's valid draft.
+
+    def test_picked_draft_requires_boolean_true(self):
+        import film, scene_job as jobs
+        self.draft(); self.review()
+        movie = film.Film(self.film)
+        scene = movie.scene('mara')
+        body, refs = jobs.prompt_body(movie, scene), jobs.references_of(movie, scene)
+        settings = {'draft': 1}
+        for name in ('quote.json', 'job.json'):
+            record = jobs.read_json(self.take(1, name))
+            record['settings'] = settings
+            if name == 'quote.json':
+                record['fingerprint'] = jobs.fingerprint(body, refs, settings, scene['seconds'])
+            self.write(self.take(1, name), json.dumps(record))
+        with self.assertRaisesRegex(jobs.Stop, 'Pick a sent draft'):
+            jobs.draft_source(movie, scene, 1, body, refs)
+
+    def test_clip_name_accepts_only_known_quality(self):
+        import scene_job as jobs
+        for quality in ('480p', '720p', '1080p', '4k'):
+            self.assertEqual(jobs.clip_quality({'resolution': quality}), quality)
+        self.assertEqual(jobs.clip_quality({'draft': True}), 'draft480p')
+        for value in (None, {}, {'draft': 1}, {'resolution': 'sub/folder'}, {'resolution': 'sub\\folder'},
+                      {'resolution': '4K'}, {'draft': True, 'resolution': 'sub/folder'}):
+            with self.assertRaisesRegex(jobs.Stop, 'does not describe a job'):
+                jobs.clip_quality(value)
+
+    def test_approval_is_bound_to_take_and_quote_time(self):
+        import scene_job as jobs
+        quote = {'take': 2, 'at': '2026-01-02T00:00:00Z'}
+        own = {'take': 2, 'quote_at': quote['at']}
+        jobs.check_approval_binding(own, quote, 2)
+        with self.assertRaisesRegex(jobs.Stop, 'run `approve` again'):
+            jobs.check_approval_binding(own, {**quote, 'take': 1}, 2)
+        with self.assertRaisesRegex(jobs.Stop, 'run `approve` again'):
+            jobs.check_approval_binding({**own, 'take': True}, {**quote, 'take': 1}, 1)
+        for value in ({**own, 'take': 1}, {**own, 'quote_at': '2026-01-01T00:00:00Z'}, {},
+                      {'take': 2}, {'quote_at': quote['at']}):
+            with self.assertRaisesRegex(jobs.Stop, 'run `approve` again'):
+                jobs.check_approval_binding(value, quote, 2)
+        with self.assertRaisesRegex(jobs.Stop, 'run `approve` again'):
+            jobs.check_approval_binding(own, quote, 1)
+        self.ok('upload'); self.ok('quote', '--draft'); self.ok('approve', '--take', '1', '--by', 'owner: yes')
+        approval = jobs.read_json(self.take(1, 'approval.json'))
+        self.assertEqual(approval['take'], 1)
+        recorded = jobs.read_json(self.take(1, 'quote.json'))
+        self.assertEqual(approval['quote_at'], recorded['at'])
+        del recorded['at']
+        self.write(self.take(1, 'quote.json'), json.dumps(recorded))
+        code, out = self.job('approve', '--take', '1', '--by', 'owner: yes')
+        self.assertEqual(code, 1, out)
+        self.assertIn('quote time', out)
+        self.assertNotIn('Traceback', out)
 
     def test_finish_age_boundaries(self):
         from datetime import datetime, timedelta, timezone
@@ -755,6 +816,38 @@ Guest: "Close that side door." "Walk down those stairs."
         self.assertIn('"Five green C-R-M lights blink." starts at 1.76 s; it is written for 1 s', flags)
         self.assertFalse(any('"Close that side door." starts' in flag for flag in flags))
 
+    def test_line_split_on_a_short_pause(self):
+        flags, md = self.heard(SCENE, (1, 'Is it'), (1.9, 'done yet?'))
+        self.assertIn('"Is it done yet?" — **heard** at 1 s', md)
+        self.assertFalse(any('not in the script' in f for f in flags))
+        flags, md = self.heard(SCENE, (1, 'Is it'), (2.9, 'done yet?'))
+        self.assertIn('"Is it done yet?" — **partly heard**', md)
+
+    def test_longer_line_claims_its_words_first(self):
+        flags, md = self.heard('DIALOGUE\nA: "Go."\nB: "Go home."', (0, 'Go home'))
+        first = 'a: "Go." — **not heard**'
+        second = 'b: "Go home." — **heard** at 0 s'
+        self.assertIn(first, md)
+        self.assertIn(second, md)
+        self.assertLess(md.index(first), md.index(second))
+
+    def test_compound_numbers_on_both_sides(self):
+        flags, md = self.heard('DIALOGUE\nA: "25."\nB: "Twenty-five."\nC: "Ninety nine."',
+                               (0, 'twenty five'), (3, '25'), (6, 'ninety-nine'))
+        for row in ('a: "25." — **heard** at 0 s', 'b: "Twenty-five." — **heard** at 3 s',
+                    'c: "Ninety nine." — **heard** at 6 s'):
+            self.assertIn(row, md)
+        self.assertFalse(any('not in the script' in f for f in flags))
+
+    def test_segment_text_agrees_with_word_list(self):
+        for text, ok in [('25', True), ('26', False)]:
+            record = {'ok': True, 'engine': 'stub', 'segments': [{'start': 0, 'end': 1, 'text': text,
+                      'words': [{'t': 0, 'text': 'twenty'}, {'t': .3, 'text': 'five'}]}]}
+            measures, md = self.review(f'print({json.dumps(record)!r})')
+            self.assertIs(measures['transcript']['ok'], ok)
+            if not ok:
+                self.assertIn('No transcript: invalid-output.', md)
+
     def test_one_word_serves_only_one_line(self):
         flags, md = self.heard('DIALOGUE\nA: "Yes."\nB: "Yes."', (0, 'Yes'))
         self.assertIn('a: "Yes." — **heard**', md)
@@ -769,6 +862,10 @@ Guest: "Close that side door." "Walk down those stairs."
         self.assertIn('"No." — **heard** at 0.04 s', md)
         self.assertIn('speech was heard that is not in the script: "I know one" at 0 s', flags)
 
+    def test_three_word_line_spans_seven_words(self):
+        flags, md = self.heard('DIALOGUE\nA: "Stay right here."', (0, 'Stay for a while right over here'))
+        self.assertIn('"Stay right here." — **partly heard**', md)
+
     def test_line_order_and_early_first_word(self):
         flags, md = self.heard('THE TAKE · 0–5 s\n3–4 says "Stop."\nDIALOGUE\nA: "Stop."\nB: "Go."', (1, 'Go. uh Stop.'))
         self.assertIn('"Stop." starts at 1.04 s; it is written for 3 s', flags)
@@ -780,7 +877,7 @@ Guest: "Close that side door." "Walk down those stairs."
         def output(patch):
             return f"print({json.dumps({'ok': True, 'engine': 'stub', 'segments': [{**segment, **patch}]})!r})"
         for stub in (output({}) + "\nprint('again')", output({'start': -1}), output({'start': 2}),
-                     output({'words': {}}), output({'words': [{}]}), output({'text': 'bad\x00text'}),
+                     output({'words': {}}), output({'words': {}, 'text': '.'}), output({'words': [{}]}), output({'text': 'bad\x00text'}),
                      "print('[' * 5000 + '0' + ']' * 5000)"):
             with self.subTest(stub=stub):
                 measures, md = self.review(stub)
@@ -1113,7 +1210,7 @@ class BriefKeeperTest(Fixture):
         self.blocked('For finish-draft, set keeper.resolution to one of 1080p, 4k.')
 
     def test_stale_coverage_explained(self):
-        note = 'the brief gate now also covers how keepers are rendered (keeper), which this approval did not; ask the user and approve again'
+        note = 'the brief gate covers how keepers are rendered (keeper); this approval does not say that it did. Ask the user and approve again'
         for fields in (None, ['title', 'brief', 'code']):
             record = {'files': 'older fingerprint', 'by': 'owner approved earlier'}
             if fields is not None:
