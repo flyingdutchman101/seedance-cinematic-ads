@@ -11,7 +11,7 @@ Read once per session. Each statement is marked with where it comes from:
 | Property | Value | Source |
 |---|---|---|
 | Sent by | `scripts/scene_job.py`, through DSHProxy's video command line | this skill |
-| Needs | a DSHProxy build with scene jobs (`video upload krea`, `--reference`, `--duration`, `--draft`). On 2026-12-04 that is the branch `krea-scene-jobs`, open as [pull request 29](https://github.com/flyingdutchman101/dshproxy/pull/29) and not yet merged. | DSHProxy `docs/work/0035-krea-scene-jobs` |
+| Needs | a DSHProxy build with scene jobs (`video upload krea`, `--reference`, `--duration`, `--draft`). They are on DSHProxy's `main` since 2026-12-06 ([pull request 29](https://github.com/flyingdutchman101/dshproxy/pull/29)); point `--dshproxy` or `DSHPROXY_ROOT` at a checkout of `main` from that date or later. | DSHProxy `docs/work/0035-krea-scene-jobs` |
 | Model | `seedance-2.5` on Krea (`bytedance/seedance-2-5`) | live schema |
 | Input | a prompt of up to 16,000 bytes and one to four reference images, as `https` URLs | DSHProxy |
 | Length | 4 to 30 whole seconds, 16:9 | live schema |
