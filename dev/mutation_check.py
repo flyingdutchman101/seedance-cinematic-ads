@@ -95,8 +95,7 @@ M = [
  ("J25 ignore actual take folder when checking approval", J, " or approval['take'] != take", ''),
  ("J26 allow integer-like approval take", J, "type(approval.get('take')) is not int", "not isinstance(approval.get('take'), int)"),
  ("J27 ignore missing quote time on approval", J, '    quote_time(quote)\n', ''),
- ("J28 a finish quote hides the charge for the draft's length", J, 'quote["units"] * scene["seconds"] / FINISH_QUOTE_SECONDS', 'quote["units"]'),
- ("J29 the approval of a finish names only the quote", J, 'if isinstance(expected, (int, float)) else', 'if False else'),
+ ("J30 send a finish without the draft's length", J, 'settings["resolution"], "--duration", str(int(scene["seconds"]))]', 'settings["resolution"]]'),
  ("G44 claim to know what an old approval covered", G, 'this approval does not say that it did.', 'this approval did not cover it.'),
  # ---- the job driver ----
  ("J01 send without an approval", J, 'raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")', "pass"),

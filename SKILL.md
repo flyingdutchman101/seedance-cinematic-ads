@@ -29,7 +29,7 @@ When the user says what they want, create a film folder and walk the path below 
 ## Hard rules
 
 1. ✋ **No paid step without a quote the user has seen and approved.** One job at a time. Never send a take twice; if an outcome is unknown, stop and ask the user to check their Krea history.
-2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea (for a finish, only the draft job id and resolution). Both are free; ask before the first of each in a film all the same.
+2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea (for a finish, only the draft job id, resolution and length). Both are free; ask before the first of each in a film all the same.
 3. **An approval is the user's, never yours.** Run `film.py approve` or `scene_job.py approve` only after the user said yes in this conversation, to this gate or this quote, and record their words. If they have not answered, the gate stays open.
 4. **No stage starts before the gate in front of it passes.** `scripts/film.py status` is the judge, not memory.
 5. **People start from real photos** with rights on file. The film shows a new face that keeps the photos' age, skin, build and hair. No real person's likeness, no public figures.
@@ -82,7 +82,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 ## What the scripts cannot do yet
 
 - **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
-- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that has `--finish`. The price check for a finish covers 5 s whatever the draft's length, so the charge is the quote times the scene's seconds over five; the script prints it. One real finish has gone through the script (5 s, charged as quoted). The Harness tools `video_finish_quote` and `video_finish` exist but keep no take record and check no gate: do not use them for a film.
+- **Finishing a draft.** Use the script for both draft and finish. DSHProxy's `video` command must take `--finish` with `--duration`. Without a length, the price check covers five seconds; the script states the draft's length so the quote covers the whole take. In builds with this change, the Harness tools `video_finish_quote` and `video_finish` take `draft_seconds`. Do not use them for a film: they keep no take record and check no gate.
 - **Listening.** With the Harness's local speech model, the review compares a machine transcript with the script. It has no speaker labels and can invent words on a clip without speech. If the words disagree, or the model is unavailable, someone has to listen.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
 

@@ -7,12 +7,12 @@ These estimates are per second, from the dated quotes in `route-and-model.md`. T
 | Keeper | What the user gets | Compute units per second |
 |---|---|---|
 | Finish at 1080p | Same take | 421.2 (two finishes charged on 2026-12-06: 2,106 for 5 s, 2,527.20 for 6 s) |
-| Finish at 4K | Same take | About 676.8, never charged here (the price check gave 3,384, which covers 5 s) |
+| Finish at 4K | Same take | 676.8 (4,060.8 quoted for 6 s; no 4K finish charged here) |
 | New at 480p | Different take | About 76.07 at the 480p rate |
 | New at 720p | Different take | About 171.2 |
 | New at 1080p | Different take | About 421.2 (one quote, 2026-12-03); get a fresh quote |
 
-**The price check for a finish covers five seconds, whatever the draft's length.** A 5 s draft and a 6 s draft were both quoted 2,106 units at 1080p; the 6 s one was charged 2,527.20. So multiply by the scene's seconds: a 10 s scene finished at 1080p costs about 4,212 units, though its quote says 2,106. `scene_job.py quote --from-take` prints the expected charge; tell the user that figure.
+**Show the quote for the picked draft.** Without a length, the price check prices five seconds. Use a DSHProxy whose `video` command takes `--finish` with `--duration`: the script states the draft's length so the quote covers the whole take. The new command quoted 2,106 units for 5 s at 1080p and 4,060.8 for 6 s at 4K. No finish has been charged through it yet.
 
 Never choose for the user or reuse another film's answer. If they do not choose, wait before writing the brief.
 

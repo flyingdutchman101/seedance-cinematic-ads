@@ -72,7 +72,7 @@ exports.run = async (args, emit) => {
   const mode = fs.existsSync(path.join(root, 'mode.txt')) ? fs.readFileSync(path.join(root, 'mode.txt'), 'utf8').trim() : 'ok';
   if (args[0] === 'upload') return emit(JSON.stringify({ route: 'krea', assetUrl: 'https://app-uploads.krea.ai/test/' + path.basename(args[2]) }));
   const finish = args.includes('--finish');
-  if (finish && mode === 'no-finish') throw Object.assign(new Error('unsupported option'), { code: 'KREA_BAD_REQUEST' });
+  if (finish && (mode === 'no-finish' || !args.includes('--duration'))) throw Object.assign(new Error('unsupported option'), { code: 'KREA_BAD_REQUEST' });
   if (args[0] === 'quote') return emit(JSON.stringify({ model: args[1], route: 'krea', mode: 'preflight', compute_units: finish ? 4212 : 760.661, is_estimated: false, available_compute_units: 5000, affordable: mode !== 'poor' }));
   if (args[0] === 'submit') {
     if (mode === 'uncertain') throw Object.assign(new Error('outcome unknown'), { code: 'KREA_UNCERTAIN' });
@@ -493,11 +493,12 @@ class KeeperJobTest(Fixture):
         code, out = self.job('quote', '--from-take', '1')
         self.assertEqual(code, 1, out)
         self.assertIn('cannot finish a draft', out)
+        self.assertIn('--finish with --duration', out)
         self.write('proxy/mode.txt', 'ok')
         quoted = self.ok('quote', '--from-take', '1')
         self.assertIn('4212 compute units', quoted)
         self.assertIn('finish of draft take 1', quoted)
-        finish = ['--finish', 'job-1', '--resolution', '4k']
+        finish = ['--finish', 'job-1', '--resolution', '4k', '--duration', '8']
         self.assertEqual(self.calls('quote')[-1], ['quote', 'seedance-2.5', 'krea', *finish])
         code, out = self.job('submit', '--take', '2')
         self.assertEqual(code, 1, out)
@@ -519,6 +520,7 @@ class KeeperJobTest(Fixture):
         code, out = self.job('submit', '--take', '2')
         self.assertEqual(code, 1, out)
         self.assertIn('cannot finish a draft', out)
+        self.assertIn('--finish with --duration', out)
         self.write('proxy/mode.txt', 'ok')
         self.ok('submit', '--take', '2')
         self.assertEqual(self.calls('submit')[-1], ['submit', 'seedance-2.5', 'krea', '--max-units', '4212.00', '--confirm-charge', *finish])
@@ -543,22 +545,23 @@ class KeeperJobTest(Fixture):
         self.assertEqual(self.job('submit', '--take', '3')[0], 1)
         self.assertEqual(len(self.calls('submit')), 4)
 
-    def test_a_finish_quote_states_the_charge_for_the_drafts_length(self):
-        # The provider's price check for a finish covers five seconds whatever the draft's length.
-        # The stand-in quotes 4212 for a finish and the scene is 8 s: 4212 * 8 / 5.
-        self.draft()
-        drafted = self.take(1, 'quote.json')
-        with open(drafted, encoding='utf-8') as handle:
-            self.assertNotIn('expected_units', json.load(handle))
-        self.review()
+    def test_finish_quote_and_submit_price_the_drafts_length(self):
+        self.draft(); self.review()
         quoted = self.ok('quote', '--from-take', '1')
-        self.assertIn('covers 5 s', quoted)
-        self.assertIn('This draft is 8 s: expect a charge of about 6739.2 compute units', quoted)
-        self.assertIn('does not limit', quoted)
-        with open(self.take(2, 'quote.json'), encoding='utf-8') as handle:
-            self.assertEqual(json.load(handle)['expected_units'], 6739.2)
+        self.assertEqual(self.calls('quote')[-1][-2:], ['--duration', '8'])
+        self.assertEqual(quoted.splitlines(), [
+            'mara take 2: 4212 compute units for 8 s at 4k (finish of draft take 1); 5000 available; affordable: True',
+            'Nothing was generated or charged. Show this to the user and ask before `approve` and `submit`.'])
+        for take, price in ((1, 760.661), (2, 4212)):
+            with open(self.take(take, 'quote.json'), encoding='utf-8') as handle:
+                amounts = {k: v for k, v in json.load(handle).items() if k.endswith('units')}
+            self.assertEqual(amounts, {'units': price, 'available_units': 5000})
         approved = self.ok('approve', '--take', '2', '--by', 'owner: yes')
-        self.assertIn('4212 units quoted, about 6739.2 expected', approved)
+        self.assertIn('4212 units, approved by: owner: yes', approved)
+        self.ok('submit', '--take', '2')
+        self.assertEqual(self.calls('submit')[-1][-2:], ['--duration', '8'])
+        for command in ('quote', 'submit'):
+            self.assertEqual(len([c for c in self.calls(command) if '--finish' in c]), 1)
 
     def test_draft_records_must_describe_the_same_take(self):
         self.draft(); self.review()

@@ -4,7 +4,7 @@
 
 Every paid step follows the same five commands. Nothing here is skipped or reordered; the scripts refuse.
 
-1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea (only the draft job id and resolution for a finish).
+1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea (only the draft job id, resolution and length for a finish).
 2. `scene_job.py upload` puts the scene's sheet and plate in the Krea workspace. It needs the `plates` gate.
 3. `scene_job.py quote --draft` (for the keeper flags, see below) asks Krea what the take costs. It needs the `prompts` gate.
 4. ✋ **Show the user the quote and the take:** scene, seconds, draft or resolution, units, balance. Wait for their answer.
@@ -17,7 +17,7 @@ If `submit` prints **OUTCOME UNKNOWN**, the take is closed. Do not try again; as
 
 **Draft, then the keeper.** Start every take as a 480p draft. Judge only blocking, timing, light and whether lines are spoken. Faces are small at 480p and mouths look rubbery; that is not a finding. Ask the user to pick a reviewed draft. Follow `keeper.mode` in the approved manifest:
 
-- `finish-draft`: use the script for the draft as well as the keeper so the draft's quote and job id are on file. Run `scene_job.py quote --film <film.json> --scene ID --from-take N`, where N is the picked draft. Finish within seven days. The keeper is the same shot. The quote covers five seconds whatever the draft's length; the script prints the expected charge for this draft. Ask the user to approve that figure, not the quote.
+- `finish-draft`: use the script for the draft as well as the keeper so the draft's quote and job id are on file. Run `scene_job.py quote --film <film.json> --scene ID --from-take N`, where N is the picked draft. Finish within seven days. The keeper is the same shot. Use a DSHProxy whose `video` command takes `--finish` with `--duration`. The script states the draft's length, so the quote covers the whole draft.
 - `new-take`: run `scene_job.py quote --film <film.json> --scene ID`. The quote is for a different take of the prompt at the chosen resolution.
 
 On the script route, only the agent sees which draft the finish names. State the draft's take number and job ID when asking the user to approve the finish. Show the keeper quote and ask for approval of that separate charge. Only after a yes, run `approve`, `submit` and `collect` with the new take number. Review its clip too. If a finish is unavailable, stop; never substitute a new take.

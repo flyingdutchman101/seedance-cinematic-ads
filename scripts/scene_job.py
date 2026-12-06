@@ -47,9 +47,8 @@ import scenefile  # noqa: E402
 MODEL, ROUTE = "seedance-2.5", "krea"
 BAD_JOB = "The take's record does not describe a job this script makes. Nothing was sent."
 QUOTE_MINUTES = 60
-# The provider's price check for a finish prices this many seconds whatever the draft's length. Observed
-# 2026-12-06: a 5 s and a 6 s draft were both quoted 2,106 units at 1080p; they were charged 2,106 and 2,527.20.
-FINISH_QUOTE_SECONDS = 5
+UNSUPPORTED_FINISH = ("This DSHProxy cannot finish a draft, or is older than the change that prices a finish by the draft's length. "
+                      "Update DSHProxy to a build whose video command takes --finish with --duration. Nothing was sent.")
 BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "krea_bridge.cjs")
 # After these answers nothing was sent. Any other failure of a send leaves the outcome unknown.
 NOT_SENT = {"KREA_LOGIN_REQUIRED", "KREA_REFUSED", "KREA_BAD_REQUEST", "VIDEO_UNKNOWN_MODEL", "VIDEO_OVER_CAP"}
@@ -241,7 +240,7 @@ def job_kind(movie, scene, settings, body, refs) -> str:
 def job_options(movie, scene, settings, body, refs) -> list[str]:
     kind = job_kind(movie, scene, settings, body, refs)
     if kind == 'finish':
-        return ["--finish", settings["finish"]["job_id"], "--resolution", settings["resolution"]]
+        return ["--finish", settings["finish"]["job_id"], "--resolution", settings["resolution"], "--duration", str(int(scene["seconds"]))]
     options = ["--duration", str(int(scene["seconds"]))]
     for url, _ in refs:
         options += ["--reference", url]
@@ -308,7 +307,7 @@ def cmd_quote(args) -> int:
     answer = bridge(root, ["quote", MODEL, ROUTE, *prompt, *job_options(movie, scene, settings, body, refs)])
     if not answer.get("ok"):
         if "finish" in settings and answer.get("code") == "KREA_BAD_REQUEST":
-            raise Stop("This DSHProxy cannot finish a draft yet. Use a build with --finish.")
+            raise Stop(UNSUPPORTED_FINISH)
         raise Stop(f"The quote was refused ({answer.get('code')}): {answer.get('message')}. Nothing was generated or charged.")
     data = answer["data"]
     folder = take_folder(movie, scene["id"], number)
@@ -322,18 +321,12 @@ def cmd_quote(args) -> int:
         "units": data.get("compute_units"), "estimated": data.get("is_estimated"),
         "available_units": data.get("available_compute_units"), "affordable": data.get("affordable"),
     }
-    if "finish" in settings and isinstance(quote["units"], (int, float)) and not isinstance(quote["units"], bool):
-        quote["expected_units"] = round(quote["units"] * scene["seconds"] / FINISH_QUOTE_SECONDS, 2)
     write_json(os.path.join(folder, "quote.json"), quote)
     what = "draft (480p)" if settings.get("draft") else settings["resolution"]
     if 'finish' in settings:
         what += f" (finish of draft take {settings['finish']['from_take']})"
     print(f"{scene['id']} take {number}: {quote['units']} compute units for {scene['seconds']} s at {what}"
           f"{' (estimate)' if quote['estimated'] else ''}; {quote['available_units']} available; affordable: {quote['affordable']}")
-    if "expected_units" in quote:
-        print(f"The provider's price check for a finish covers {FINISH_QUOTE_SECONDS} s, whatever the draft's length. "
-              f"This draft is {scene['seconds']} s: expect a charge of about {quote['expected_units']:g} compute units. "
-              "The cap sent with the job is the quote; it does not limit what is charged. Tell the user the expected charge, not the quote.")
     print("Nothing was generated or charged. Show this to the user and ask before `approve` and `submit`.")
     return 0
 
@@ -373,9 +366,7 @@ def cmd_approve(args) -> int:
     approval = {"by": args.by.strip(), "at": now(), "take": args.take, "quote_at": quote["at"],
                 "fingerprint": quote["fingerprint"], "units": quote["units"]}
     write_json(os.path.join(folder, "approval.json"), approval)
-    expected = quote.get("expected_units")
-    amount = f"{quote['units']} units quoted, about {expected:g} expected" if isinstance(expected, (int, float)) else f"{quote['units']} units"
-    print(f"recorded: {scene['id']} take {args.take}, {amount}, approved by: {args.by.strip()}")
+    print(f"recorded: {scene['id']} take {args.take}, {quote['units']} units, approved by: {args.by.strip()}")
     return 0
 
 
@@ -433,7 +424,7 @@ def cmd_submit(args) -> int:
         if answer.get("code") in NOT_SENT:
             os.remove(claim)
             if "finish" in quote["settings"] and answer.get("code") == "KREA_BAD_REQUEST":
-                raise Stop("This DSHProxy cannot finish a draft yet. Nothing was charged; use a build with --finish.")
+                raise Stop(UNSUPPORTED_FINISH)
             raise Stop(f"Not sent ({answer.get('code')}): {answer.get('message')}. Nothing was charged.")
         write_json(os.path.join(folder, "submit_started.json"), {"at": now(), "cap": cap, "fingerprint": quote["fingerprint"], "outcome": "unknown", "code": answer.get("code"), "message": answer.get("message")})
         raise Stop("OUTCOME UNKNOWN. The job may have been sent. Do not send again: ask the user to check their Krea history.")
