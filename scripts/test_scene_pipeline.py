@@ -543,6 +543,23 @@ class KeeperJobTest(Fixture):
         self.assertEqual(self.job('submit', '--take', '3')[0], 1)
         self.assertEqual(len(self.calls('submit')), 4)
 
+    def test_a_finish_quote_states_the_charge_for_the_drafts_length(self):
+        # The provider's price check for a finish covers five seconds whatever the draft's length.
+        # The stand-in quotes 4212 for a finish and the scene is 8 s: 4212 * 8 / 5.
+        self.draft()
+        drafted = self.take(1, 'quote.json')
+        with open(drafted, encoding='utf-8') as handle:
+            self.assertNotIn('expected_units', json.load(handle))
+        self.review()
+        quoted = self.ok('quote', '--from-take', '1')
+        self.assertIn('covers 5 s', quoted)
+        self.assertIn('This draft is 8 s: expect a charge of about 6739.2 compute units', quoted)
+        self.assertIn('does not limit', quoted)
+        with open(self.take(2, 'quote.json'), encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle)['expected_units'], 6739.2)
+        approved = self.ok('approve', '--take', '2', '--by', 'owner: yes')
+        self.assertIn('4212 units quoted, about 6739.2 expected', approved)
+
     def test_draft_records_must_describe_the_same_take(self):
         self.draft(); self.review()
         for name, patch, message in (

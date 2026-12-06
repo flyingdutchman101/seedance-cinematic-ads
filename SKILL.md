@@ -82,7 +82,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 ## What the scripts cannot do yet
 
 - **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
-- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that has `--finish`. The script's finish step has been run against a stub only; two real finish quotes were read, and no paid finish has been sent. The Harness tools `video_finish_quote` and `video_finish` exist but keep no take record and check no gate: do not use them for a film.
+- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that has `--finish`. The price check for a finish covers 5 s whatever the draft's length, so the charge is the quote times the scene's seconds over five; the script prints it. One real finish has gone through the script (5 s, charged as quoted). The Harness tools `video_finish_quote` and `video_finish` exist but keep no take record and check no gate: do not use them for a film.
 - **Listening.** With the Harness's local speech model, the review compares a machine transcript with the script. It has no speaker labels and can invent words on a clip without speech. If the words disagree, or the model is unavailable, someone has to listen.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
 

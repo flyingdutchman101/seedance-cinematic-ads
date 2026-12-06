@@ -6,11 +6,13 @@ These estimates are per second, from the dated quotes in `route-and-model.md`. T
 
 | Keeper | What the user gets | Compute units per second |
 |---|---|---|
-| Finish at 1080p | Same take | About 351 (one quote, 2026-12-06: 2,106 for a 6 s draft) |
-| Finish at 4K | Same take | About 564 (one quote, 2026-12-06: 3,384 for the same draft) |
+| Finish at 1080p | Same take | 421.2 (two finishes charged on 2026-12-06: 2,106 for 5 s, 2,527.20 for 6 s) |
+| Finish at 4K | Same take | About 676.8, never charged here (the price check gave 3,384, which covers 5 s) |
 | New at 480p | Different take | About 76.07 at the 480p rate |
 | New at 720p | Different take | About 171.2 |
 | New at 1080p | Different take | About 421.2 (one quote, 2026-12-03); get a fresh quote |
+
+**The price check for a finish covers five seconds, whatever the draft's length.** A 5 s draft and a 6 s draft were both quoted 2,106 units at 1080p; the 6 s one was charged 2,527.20. So multiply by the scene's seconds: a 10 s scene finished at 1080p costs about 4,212 units, though its quote says 2,106. `scene_job.py quote --from-take` prints the expected charge; tell the user that figure.
 
 Never choose for the user or reuse another film's answer. If they do not choose, wait before writing the brief.
 
