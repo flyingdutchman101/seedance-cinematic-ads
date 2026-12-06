@@ -13,6 +13,8 @@ The model is not repeatable: the same prompt gives a different take each time, a
 
 ## Every new creative starts at stage 0
 
+The first question of every project is the keeper resolution: ask the user which render mode and resolution they want for this film, before writing the brief. Never assume the answer or carry it over from another film. Use `references/first-question.md`.
+
 When the user says what they want, create a film folder and walk the path below in order, for every creative, however small. Do not skip a stage because the request looks simple, and do not ask the user to design the film: you define the scenes, segments, people, script and lighting style, and they approve or change them at the gate. To change one thing in an existing film, copy its plan into the creative file unchanged and change only that.
 
 ## Two routes
@@ -44,8 +46,8 @@ Each stage ends at a gate. A gate passes when its checks pass and the user's app
 | # | Stage | Do | Gate |
 |---|---|---|---|
 | 0 | Set up | `python scripts/film.py init <dir> --code X --title "..."` | |
-| 1 | Brief | Fill `brief.md` from the user's request and materials, a source on every line. | `brief` ✋ |
-| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Ask how to render keepers and at which resolution; record the user's words. Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
+| 1 | Brief | Record the user's keeper choice in `brief.md` and `film.json`. Fill the brief from the user's request and materials, a source on every line. | `brief` ✋ |
+| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
 | 3 | Casting | Two or three real photos of one person per character, rights noted, a board for the user's pick; write each bible from the photos; name two identifying details (`references/cast-and-sheets.md`). | `casting` ✋ |
 | 4 | Sheets | One three-panel sheet per character, two takes, likeness check, pad to 2.4:1. | `sheets` ✋ |
 | 5 | Plates | One empty 16:9 plate per place, designed as a film set and lit in the approved style (`references/locations-and-plates.md`). | `plates` ✋ |
@@ -80,7 +82,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 ## What the scripts cannot do yet
 
 - **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
-- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that supports `--finish`. The Harness tools cannot finish drafts. Finishing has been tested against a stub only.
+- **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that has `--finish`. The script's finish step has been run against a stub only; two real finish quotes were read, and no paid finish has been sent. The Harness tools `video_finish_quote` and `video_finish` exist but keep no take record and check no gate: do not use them for a film.
 - **Listening.** With the Harness's local speech model, the review compares a machine transcript with the script. It has no speaker labels and can invent words on a clip without speech. If the words disagree, or the model is unavailable, someone has to listen.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
 
@@ -89,6 +91,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 | Read | When |
 |---|---|
 | `references/route-and-model.md` | Once per session: what each route sends, what Seedance 2.5 reads, costs |
+| `references/first-question.md` | Before writing the brief: ask how to render keepers and at which resolution |
 | `references/creative-development.md` | Stage 2: from a request to scenes, people, script and light |
 | `references/film-craft.md` | Stage 2: anchors, arcs, shot design |
 | `references/lighting-styles.md` | Stage 2 (the choice), stages 5 and 6 (the blocks) |

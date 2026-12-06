@@ -7,7 +7,7 @@
     python film.py board OUT.jpg IMAGE IMAGE [...]        Put images side by side for a review
 
 A film is described by one manifest, film.json. The gates, in order: brief
-(what is advertised and what may be claimed), creative (the idea, the scenes,
+(the keeper choice, what is advertised and what may be claimed), creative (the idea, the scenes,
 the people, the script and the lighting decision), casting, sheets, plates,
 prompts. `status` checks every gate that a machine can check (files exist,
 sizes, the prompt rules, the same look in every scene, the approved script and
@@ -236,6 +236,19 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             out["brief"].append(f'the manifest has no "{key}"')
     if str(data.get("code", "")).strip() and not IDENT.match(str(data.get("code"))):
         out["brief"].append('the "code" may hold only letters, digits, "_" and "-"')
+    keeper = data.get("keeper")
+    if not isinstance(keeper, dict):
+        out["brief"].append("Ask the user how to render keepers and record the choice in keeper.")
+    else:
+        mode = keeper.get("mode")
+        if mode not in ("finish-draft", "new-take"):
+            out["brief"].append("Set keeper.mode to finish-draft or new-take.")
+        else:
+            sizes = ("1080p", "4k") if mode == "finish-draft" else ("480p", "720p", "1080p")
+            if keeper.get("resolution") not in sizes:
+                out["brief"].append(f"For {mode}, set keeper.resolution to one of {', '.join(sizes)}.")
+        if len(words_of(keeper.get("asked"))) < 10:
+            out["brief"].append("In keeper.asked record who answered, when, and their words.")
 
     # ---- creative: the idea, the scenes, the people, the script and the lighting decision ----
     # The creative gate covers the whole film: a scene filter does not narrow it.
@@ -246,19 +259,6 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
         with open(creative, encoding="utf-8-sig") as handle:
             if SLOT.search(handle.read()):
                 out["creative"].append("the creative file still has an unfilled <slot>")
-    keeper = data.get("keeper")
-    if not isinstance(keeper, dict):
-        out["creative"].append("Ask the user how to render keepers and record the choice in keeper.")
-    else:
-        mode = keeper.get("mode")
-        if mode not in ("finish-draft", "new-take"):
-            out["creative"].append("Set keeper.mode to finish-draft or new-take.")
-        else:
-            sizes = ("1080p", "4k") if mode == "finish-draft" else ("480p", "720p", "1080p")
-            if keeper.get("resolution") not in sizes:
-                out["creative"].append(f"For {mode}, set keeper.resolution to one of {', '.join(sizes)}.")
-        if len(words_of(keeper.get("asked"))) < 10:
-            out["creative"].append("In keeper.asked record who answered, when, and their words.")
     for key, least in (("idea", 20), ("style", 10), ("style_reason", 20)):
         if len(words_of(data.get(key))) < least:
             out["creative"].append(f'the manifest has no "{key}"')
@@ -435,7 +435,6 @@ def creative_fields(film: Film) -> dict:
     data = film.data
     pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in objects(data, key)]  # noqa: E731
     return {"idea": data.get("idea"), "style": data.get("style"), "style_reason": data.get("style_reason"),
-            "keeper": data.get("keeper"),
             "characters": pick("characters", ("id", "name", "role")),
             "locations": pick("locations", ("id", "description", "light")),
             "scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}
@@ -449,7 +448,7 @@ def gate_covers(film: Film, gate: str) -> tuple[dict, list[str]]:
     pick = lambda key, keys: [{k: c.get(k) for k in keys} for c in objects(data, key)]  # noqa: E731
     chars, fields, files = objects(data, "characters"), {}, []
     if gate == "brief":
-        fields, files = {"title": data.get("title"), "code": data.get("code"), "brief": data.get("brief")}, [data.get("brief")]
+        fields, files = {"keeper": data.get("keeper"), "title": data.get("title"), "code": data.get("code"), "brief": data.get("brief")}, [data.get("brief")]
     elif gate == "creative":
         fields, files = creative_fields(film), [data.get("creative")]
     elif gate == "casting":
@@ -611,7 +610,7 @@ def cmd_init(args) -> int:
             handle.write(text)
     shutil.copyfile(os.path.join(TEMPLATES, "scene.txt"), os.path.join(target, "prompts", "_scene_template.txt"))
     shutil.copyfile(os.path.join(TEMPLATES, "character.md"), os.path.join(target, "characters", "_character_template.md"))
-    print(f"created {target}\nnext: fill brief.md, then creative.md and the manifest; python film.py status {os.path.join(target, 'film.json')}")
+    print(f"created {target}\nnext: ask the user how to render keepers and at which resolution before writing brief.md; python film.py status {os.path.join(target, 'film.json')}")
     return 0
 
 

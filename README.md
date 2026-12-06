@@ -8,7 +8,7 @@ It is written for coding agents that load skills in the `SKILL.md` format. Start
 
 | # | Stage | What comes out | Gate |
 |---|---|---|---|
-| 1 | Brief | The facts, each with a source; what may be claimed | `brief` |
+| 1 | Brief | The user's [keeper mode and resolution](references/first-question.md), asked first for each film; the facts, each with a source; what may be claimed | `brief` |
 | 2 | Creative | Idea, scenes and segments, people, every spoken line, a lighting style per place with its reason | `creative` |
 | 3 | Casting | Real photos with rights, a character bible, two identifying details | `casting` |
 | 4 | Sheets | A three-panel character sheet per person, padded for Seedance | `sheets` |
@@ -57,7 +57,7 @@ python scripts/test_scene_pipeline.py
 
 ## How much of this is tested
 
-- **The scripts:** 112 tests, and a mutation check (`python dev/mutation_check.py`) that makes 144 changes to guards one at a time in temporary copies. The tests caught all 144. Finishing a picked draft has been tested against a stub only. Three independent reviews: the first covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. The fixes made after the third review were checked by the tests and the mutation run, not by a fourth review.
+- **The scripts:** 113 tests, and a mutation check (`python dev/mutation_check.py`) that makes 144 changes to guards one at a time in temporary copies. The tests caught all 144. Finishing a picked draft has been tested against a stub only; two real finish quotes were read (2026-12-06) and no paid finish has been sent. Three independent reviews: the first covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. The fixes made after the third review were checked by the tests and the mutation run, not by a fourth review.
 - **Speech:** the local transcript was tried on two clips. It caught the words of both lines in one and invented words on the other, where nobody spoke. Script comparisons are tested against a stub, not a measured accuracy rate. Someone still checks who spoke and listens to disagreements.
 - **Known gaps in the checks:** a number written in digits counts as one spoken word; an open claim is only recognised in square brackets.
 - **The process:** used end to end once, for seven five-second lighting drafts. The creative stage has not yet been used to start a film from a bare request.
@@ -71,6 +71,7 @@ Everything the takes showed is logged in [references/findings.md](references/fin
 
 ```text
 SKILL.md        the entry point: rules, the path, the commands
+references/first-question.md  the keeper options to offer before writing the brief
 references/     one file per stage, the lighting styles, the findings log
 templates/      the starting files of a film folder
 scripts/        the linter, the gates, the job driver, the clip review, their tests

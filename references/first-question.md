@@ -1,0 +1,17 @@
+# First question: how should keepers be rendered for this film?
+
+At the start of every new film, before writing the brief, ask the user one question. Use the question tool if available: “For this film, which resolution do you want, and should we finish your picked draft or make a new take?” Offer all five choices with their costs. Finishing preserves the picked draft. A new take uses the same prompt but gives a different shot.
+
+These estimates are per second, from the dated quotes in `route-and-model.md`. The 480p draft is paid separately. Every keeper needs its own quote; prices change.
+
+| Keeper | What the user gets | Compute units per second |
+|---|---|---|
+| Finish at 1080p | Same take | About 351 (one quote, 2026-12-06: 2,106 for a 6 s draft) |
+| Finish at 4K | Same take | About 564 (one quote, 2026-12-06: 3,384 for the same draft) |
+| New at 480p | Different take | About 76.07 at the 480p rate |
+| New at 720p | Different take | About 171.2 |
+| New at 1080p | Different take | About 421.2 (one quote, 2026-12-03); get a fresh quote |
+
+Never choose for the user or reuse another film's answer. If they do not choose, wait before writing the brief.
+
+Record the answer in `brief.md` and in `film.json` under `keeper`: `mode` (`finish-draft` or `new-take`), `resolution` (write `4k` for 4K), and `asked` (who answered, when, and their words). Changing any of these reopens the brief gate.

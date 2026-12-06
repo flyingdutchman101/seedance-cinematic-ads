@@ -196,7 +196,7 @@ def draft_source(movie, scene, number, body, refs) -> dict:
 def keeper_settings(movie, scene, resolution, source, body, refs) -> dict:
     keeper = movie.data.get('keeper')
     if not isinstance(keeper, dict) or resolution is not None and resolution != keeper.get('resolution'):
-        raise Stop("The keeper resolution is the user's choice. Change it at the creative gate.")
+        raise Stop("The keeper resolution is the user's choice, asked at the start of the project. Change it in the manifest and approve the brief gate again.")
     settings = {'resolution': keeper.get('resolution')}
     if keeper.get('mode') == 'finish-draft':
         if source is None:
@@ -461,7 +461,7 @@ def main(argv: list[str]) -> int:
     quote = common("quote")
     kind = quote.add_mutually_exclusive_group()
     kind.add_argument("--draft", action="store_true", help="Krea's 480p draft, to test a prompt cheaply")
-    kind.add_argument("--resolution", help="must match the choice at the creative gate")
+    kind.add_argument("--resolution", help="must match the user's choice recorded at the brief gate")
     quote.add_argument("--from-take", type=int, help="the reviewed draft to finish")
     approve = common("approve", take=True)
     approve.add_argument("--by", required=True, help='who approved, when, and their words')

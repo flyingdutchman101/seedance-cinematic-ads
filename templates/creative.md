@@ -2,6 +2,8 @@
 
 Written by the agent from the brief, then approved by the user. What is decided here is copied into `film.json`, and the scripts hold every later stage to it: the script and the cut plan in each prompt, the lighting style of each plate.
 
+For the keeper mode and resolution, use the approved `brief.md`.
+
 ## The idea
 
 <One or two sentences: who wants what, what stands in the way, what changes, and the last image.>
@@ -57,10 +59,6 @@ Words the viewer reads (captions, cards, end line): <...>. Each claim and number
 | <id> | <one id from lighting-styles.md> | <time of day, mood, what the style gave when tested> | <a window behind, a lamp near the face, a dark background> |
 
 Family and arc: <the film's light in one sentence; its two states and the moment the light changes>.
-
-## Keeper
-
-<Finish the picked draft or make a different take? Which resolution? Record who answered, when, and their words.>
 
 ## Look
 

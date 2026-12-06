@@ -2,6 +2,14 @@
 
 The facts the film has to respect. Every line needs a source: a file, or the person who said it and when. What has no source is written `[CLAIM — to supply]`. The film itself (idea, scenes, people, script, light) is in `creative.md`.
 
+## How keepers are rendered (asked first)
+
+Before writing the brief, ask the user which keeper they want for this film. Never assume a choice or copy one from another film. Record the same answer here and under `keeper` in `film.json`:
+
+- Mode: <finish-draft or new-take>.
+- Resolution: <1080p or 4k for a finish; 480p, 720p or 1080p for a new take>.
+- Asked: <who answered, when, and their words>.
+
 ## What the user asked for
 
 <Their request, in their own words, with the date.>

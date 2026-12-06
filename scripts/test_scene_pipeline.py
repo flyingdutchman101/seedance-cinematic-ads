@@ -325,6 +325,8 @@ class GateTest(Fixture):
         target = os.path.join(self.root, "new-film")
         status, output = script("film.py", "init", target, "--code", "NEW", "--title", "New film")
         self.assertEqual(status, 0, output)
+        self.assertIn("next: ask the user", output.lower())
+        self.assertIn("resolution", output.lower())
         status, output = script("film.py", "status", os.path.join(target, "film.json"), "--require", "creative")
         self.assertEqual(status, 1)
         for words in ('the manifest has no "idea"', 'the manifest has no "style"', "the creative file still has an unfilled <slot>"):
@@ -964,6 +966,62 @@ class ReviewFindingsTest(Fixture):
         self.assertIn("WARN stall-word", self.lint(SCENE.replace("she puts the mug down.", "she holds, eyes on the phone."))[1])
 
 
+class BriefKeeperTest(Fixture):
+    def blocked(self, words):
+        self.save()
+        status, output = self.status("--require", "brief")
+        self.assertEqual(status, 1, output)
+        self.assertIn(f"gate 'brief' is not passed: {words}", output)
+        status, output = script("film.py", "approve", self.film, "brief", "--by", "owner now: yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn(words, output)
+
+    def test_keeper_requires_a_valid_choice_and_the_users_words(self):
+        valid = self.manifest.pop("keeper")
+        missing = "Ask the user how to render keepers and record the choice in keeper."
+        self.blocked(missing)
+        for value in (None, [], 42):
+            self.manifest["keeper"] = value
+            self.blocked(missing)
+        for key, invalid, message in (
+                ("mode", "auto", "Set keeper.mode to finish-draft or new-take."),
+                ("resolution", "4k", "For new-take, set keeper.resolution to one of 480p, 720p, 1080p."),
+                ("asked", " 123456789 ", "In keeper.asked record who answered, when, and their words.")):
+            for value in (None, [], 42, invalid):
+                self.manifest["keeper"] = {**valid, key: value}
+                self.blocked(message)
+            self.manifest["keeper"] = {k: v for k, v in valid.items() if k != key}
+            self.blocked(message)
+        self.manifest["keeper"] = {**valid, "mode": "finish-draft"}
+        self.blocked("For finish-draft, set keeper.resolution to one of 1080p, 4k.")
+        for gate in ("creative", "casting", "sheets", "plates", "prompts"):
+            status, out = self.status("--require", gate)
+            self.assertEqual(status, 1, out)
+            self.assertIn("gate 'brief' is not passed: For finish-draft", out)
+        self.assertEqual(self.job("upload")[0], 1)
+        self.assertEqual(self.job("quote", "--draft")[0], 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_each_keeper_field_reopens_brief(self):
+        self.manifest["keeper"]["resolution"] = "1080p"
+        self.save()
+        for key, value in (("mode", "finish-draft"), ("resolution", "4k"), ("asked", "owner later: keep that shot")):
+            self.assertEqual(script("film.py", "approve", self.film, "brief", "--by", "owner now: yes")[0], 0)
+            self.raw(lambda data: data["keeper"].update({key: value}))
+            status, out = self.status("--require", "brief")
+            self.assertEqual(status, 1, out)
+            self.assertIn("gate 'brief' is not passed: a file changed after the approval was recorded", out)
+
+    def test_changing_keeper_preserves_creative_approval(self):
+        for gate in ("brief", "creative"):
+            self.assertEqual(script("film.py", "approve", self.film, gate, "--by", "owner now: yes")[0], 0)
+        self.raw(lambda data: data["keeper"].update(resolution="1080p"))
+        status, out = self.status("--require", "creative")
+        self.assertIn("[PASS] creative", out)  # Its own fingerprint still matches.
+        self.assertEqual(status, 1, out)
+        self.assertIn("gate 'brief' is not passed: a file changed after the approval was recorded", out)
+
+
 class CreativeGateTest(Fixture):
     """The gate that turns a request into scenes, people, a script and a lighting decision."""
 
@@ -972,34 +1030,6 @@ class CreativeGateTest(Fixture):
         status, output = self.status("--require", "creative")
         self.assertEqual(status, 1, output)
         self.assertIn(words, output)
-
-    def test_keeper_requires_a_valid_choice_and_the_users_words(self):
-        valid = self.manifest.pop("keeper")
-        self.blocked("keeper")
-        for value in (None, [], 42):
-            self.manifest["keeper"] = value
-            self.blocked("keeper")
-        for key, invalid in (("mode", "auto"), ("resolution", "4k"), ("asked", " 123456789 ")):
-            for value in (None, [], 42, invalid):
-                self.manifest["keeper"] = {**valid, key: value}
-                self.blocked(f"keeper.{key}")
-            self.manifest["keeper"] = {k: v for k, v in valid.items() if k != key}
-            self.blocked(f"keeper.{key}")
-        self.manifest["keeper"] = {**valid, "mode": "finish-draft"}
-        self.blocked("keeper.resolution")
-        self.assertEqual(self.job("upload")[0], 1)
-        self.assertEqual(self.job("quote", "--draft")[0], 1)
-        self.assertEqual(self.calls(), [])
-
-    def test_each_keeper_field_reopens_creative(self):
-        self.manifest["keeper"]["resolution"] = "1080p"
-        self.save()
-        for key, value in (("mode", "finish-draft"), ("resolution", "4k"), ("asked", "owner later: keep that shot")):
-            self.assertEqual(script("film.py", "approve", self.film, "creative", "--by", "owner now: yes")[0], 0)
-            self.raw(lambda data: data["keeper"].update({key: value}))
-            status, out = self.status("--require", "creative")
-            self.assertEqual(status, 1, out)
-            self.assertIn("changed after the approval", out)
 
     def test_the_idea_the_style_and_its_reason_are_required(self):
         self.manifest["idea"] = ""
