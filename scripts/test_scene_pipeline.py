@@ -638,6 +638,121 @@ class ReviewTest(Fixture):
         self.assertIn("reviewed: use from 0.5 to 3.8 s", self.status()[1])
 
 
+class TranscriptReviewTest(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.clip = self.root / "take.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=96x64:r=12:d=1",
+                        "-f", "lavfi", "-i", "anullsrc=r=8000:cl=stereo", "-shortest", self.clip], check=True)
+
+    def review(self, stub, prompt=SCENE, options=()):
+        source = self.root / "stub with spaces.py"
+        source.write_text("import sys, wave\nfrom pathlib import Path\n"
+                          "with wave.open(sys.argv[1]) as w:\n"
+                          " assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)\n"
+                          "Path(__file__).with_suffix('.wavpath').write_text(sys.argv[1])\n" + stub, encoding="utf-8")
+        scene = self.root / "scene.txt"
+        scene.write_text(prompt or "", encoding="utf-8")
+        result = subprocess.run([sys.executable, os.path.join(HERE, "review_clip.py"), self.clip,
+                                 "--out", self.root, *(["--prompt", scene] if prompt is not None else []), *options],
+                                capture_output=True, env=dict(os.environ, SEEDANCE_TRANSCRIBER=str(source)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        marker = source.with_suffix(".wavpath")
+        if marker.exists():
+            self.assertFalse(os.path.exists(marker.read_text()), "temporary WAV left behind")
+            marker.unlink()
+        md = (self.root / "review.md").read_text(encoding="utf-8")
+        self.assertEqual(md.splitlines().count("   Answer: "), 10)
+        self.assertEqual(md.splitlines().count("Verdict: "), 1)
+        self.assertIn("Heard (a machine's transcript)", md)
+        return json.loads((self.root / "measures.json").read_text(encoding="utf-8")), md
+
+    def heard(self, prompt, *takes):
+        data = {"ok": True, "engine": "stub", "segments": [
+            {"start": start, "end": start + 0.4, "text": text, "words": [{"t": start, "text": text.split()[0]}]}
+            for start, text in takes]}
+        measures, md = self.review(f"print({json.dumps(data)!r})", prompt)
+        self.assertEqual(measures["transcript"], data)
+        for flag in measures['flags']:
+            self.assertIn(flag, md)
+        self.assertIn("no speaker labels", md)
+        self.assertIn("invent words on a clip without speech", md)
+        return measures['flags'], md
+
+    def test_match_order_coverage_extra_speech_and_late_start(self):
+        scene = '''SCENE CONTEXT
+THE TAKE · 0–10 s
+0–1 she walks. 1–3 she says "Five green P-B-X lights blink." 3–5 she says "Close that side door." 5–7 she turns.
+DIALOGUE
+Guide: "Five green P-B-X lights blink."
+Guest: "Close that side door." "Walk down those stairs."
+'''
+        flags, md = self.heard(scene, (1.76, "5 green PBX lights!"), (3.75, "Close door."), (6.25, "Stairs those down walk!"))
+        self.assertIn('guide: "Five green P-B-X lights blink." — **heard** at 1.76 s', md)
+        self.assertIn('guest: "Close that side door." — **partly heard** at 3.75 s', md)
+        self.assertIn('guest: "Walk down those stairs." — **not heard**', md)
+        self.assertIn('1.76–2.16 s: 5 green PBX lights!', md)
+        self.assertIn('**extra speech**', md)
+        self.assertIn('a scripted line was partly heard: "Close that side door."', flags)
+        self.assertIn('a scripted line was not heard: "Walk down those stairs."', flags)
+        self.assertIn('speech was heard that is not in the script: "Stairs those down walk!" at 6.25 s', flags)
+        self.assertIn('"Five green P-B-X lights blink." starts at 1.76 s; it is written for 1 s', flags)
+        self.assertFalse(any('"Close that side door." starts' in flag for flag in flags))
+
+    def test_no_segments_with_a_script(self):
+        flags, md = self.heard(SCENE)
+        self.assertIn('the script has 1 line(s) and no speech was heard', flags)
+        self.assertIn('a scripted line was not heard: "Is it done yet?"', flags)
+
+    def test_segment_without_scripted_lines(self):
+        flags, md = self.heard('SCENE CONTEXT\nTHE TAKE · 0–2 s\nA closed door.', (0.25, 'Hello!'))
+        self.assertIn('the script has no lines and speech was heard (the model can invent words: listen)', flags)
+        self.assertIn('speech was heard that is not in the script: "Hello!" at 0.25 s', flags)
+
+    def test_no_prompt_is_not_a_silent_script(self):
+        flags, md = self.heard(None, (0.25, 'Hello!'))
+        self.assertIn('0.25–0.65 s: Hello!', md)
+        self.assertFalse(any('script' in flag for flag in flags))
+
+    def test_unavailable_transcript_keeps_review_open(self):
+        for stub, reason, options in [
+                ("sys.exit(1)", "transcriber-exited-1", ()), ("pass", "empty-output", ()),
+                ("print('not JSON')", "invalid-output", ()), ("print('{}')", "invalid-output", ()),
+                ("print('{\\\"ok\\\":true,\\\"segments\\\":null}')", "invalid-output", ()),
+                ("print('{}'); print('{}')", "invalid-output", ()),
+                (r'''print(r'{"ok":false,"reason":"\ud800"}')''', "invalid-output", ()),
+                ("print('{\\\"ok\\\":false,\\\"reason\\\":\\\"model-not-found\\\"}')", "model-not-found", ()),
+                ("sys.exit(9)", "disabled", ("--no-transcript",))]:
+            with self.subTest(reason=reason, stub=stub):
+                measures, md = self.review(stub, options=options)
+                self.assertEqual(measures["transcript"], {"ok": False, "reason": reason})
+                self.assertIn(f"No transcript: {reason}. Someone has to listen to this take.", md)
+                self.assertFalse(any('heard' in flag for flag in measures['flags']))
+
+
+class TranscriberTest(unittest.TestCase):
+    def test_real_model_on_silence(self):
+        from pathlib import Path
+        addon = Path(os.environ.get("SEEDANCE_STT_ADDON", Path(os.environ.get("LOCALAPPDATA", "")) /
+                     "Programs/DeepSeek Harness/resources/app.asar.unpacked/dsh/node_modules/sherpa-onnx-win-x64/sherpa-onnx.node"))
+        models = Path(os.environ.get("SEEDANCE_STT_MODELS", Path(os.environ.get("USERPROFILE", "")) /
+                      ".dsh/speech-to-text/sensevoice/models"))
+        if not all(p.is_file() for p in (addon, models / "sensevoice-onnx/model.int8.onnx",
+                                         models / "sensevoice-onnx/tokens.txt", models / "silero/silero_vad.onnx")):
+            self.skipTest("local runtime or speech models unavailable")
+        with tempfile.TemporaryDirectory() as root:
+            wav = Path(root) / "silence.wav"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                            "-t", "1", "-c:a", "pcm_s16le", wav], check=True)
+            result = subprocess.run(["node", os.path.join(HERE, "transcribe.cjs"), wav], capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+            self.assertIs(type(json.loads(result.stdout)["ok"]), bool)
+
+
 class ReviewFindingsTest(Fixture):
     """One test for each hole the independent review of 4 Dec 2026 found."""
 

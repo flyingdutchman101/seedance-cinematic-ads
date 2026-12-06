@@ -35,6 +35,7 @@ The scripts cannot judge whether a face matches its sheet, whether the light is 
 ## Requirements
 
 - Python 3.10 or newer, `ffmpeg` and `ffprobe` on the path, and Node.js 22 or newer.
+- Optional for offline transcripts: the Harness's local speech runtime and cached SenseVoice and Silero models. Nothing is downloaded by the review. If the installation moves, set `SEEDANCE_STT_ADDON` to the native addon and `SEEDANCE_STT_MODELS` to the models folder. Without them, the review still runs and asks someone to listen. Use `--no-transcript` to skip this step.
 - A Krea account, signed in through [DSHProxy](https://github.com/flyingdutchman101/dshproxy). The paid steps call DSHProxy's video command line and need a build with scene jobs (`video upload krea`, `--reference`, `--duration`, `--draft`); see [references/route-and-model.md](references/route-and-model.md) for where that stands. The skill holds no credentials.
 - An image model for character sheets and location plates. No script here generates images; the stage files give the prompts (written for Seedream 5.5 on Krea).
 
@@ -56,8 +57,9 @@ python scripts/test_scene_pipeline.py
 
 ## How much of this is tested
 
-- **The scripts:** 106 tests, and a mutation check (`python dev/mutation_check.py`) that weakens 130 guards one at a time in temporary copies; the tests catch all 130. Finishing a picked draft has been tested against a stub only. Three independent reviews: the first covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. The fixes made after the third review were checked by the tests and the mutation run, not by a fourth review.
-- **Known gaps in the checks:** a number written in digits counts as one spoken word; an open claim is only recognised in square brackets; nothing compares a clip's speech with the script.
+- **The scripts:** 112 tests, and a mutation check (`python dev/mutation_check.py`) that makes 144 changes to guards one at a time in temporary copies. The tests caught all 144. Finishing a picked draft has been tested against a stub only. Three independent reviews: the first covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. The fixes made after the third review were checked by the tests and the mutation run, not by a fourth review.
+- **Speech:** the local transcript was tried on two clips. It caught the words of both lines in one and invented words on the other, where nobody spoke. Script comparisons are tested against a stub, not a measured accuracy rate. Someone still checks who spoke and listens to disagreements.
+- **Known gaps in the checks:** a number written in digits counts as one spoken word; an open claim is only recognised in square brackets.
 - **The process:** used end to end once, for seven five-second lighting drafts. The creative stage has not yet been used to start a film from a bare request.
 - **The lighting styles:** each generated once, at 480p and without a location plate. Two came out as written, three partly, one flat as described, one failed on its dark room. Details are in [references/lighting-styles.md](references/lighting-styles.md).
 - **Character consistency:** not solved. A sheet alone did not hold a face across seven drafts (finding F30).

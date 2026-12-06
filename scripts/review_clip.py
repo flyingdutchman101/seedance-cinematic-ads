@@ -1,6 +1,6 @@
 """Measure a generated clip and lay out its review.
 
-    python review_clip.py CLIP.mp4 --out FOLDER [--prompt SCENE.txt]
+    python review_clip.py CLIP.mp4 --out FOLDER [--prompt SCENE.txt] [--no-transcript]
 
 Writes into FOLDER:
     sheet.jpg        four frames a second, to read the whole clip at a glance
@@ -11,11 +11,10 @@ Writes into FOLDER:
                      that has to be answered by looking and listening
 
 With --prompt, the clip is compared with what the scene asked for: its length
-and where its cuts were written. Needs ffmpeg and ffprobe.
-
-The measurements cannot tell whether the face matches the sheet, whether the
-light is right, or what was said. review.md lists those as open questions; a
-take is not reviewed until they are answered.
+and where its cuts and dialogue were written. Needs ffmpeg and ffprobe.
+A local speech model, when available, supplies a transcript for comparison.
+It cannot identify speakers or verify the words. The checklist stays open
+until someone reviews the picture and sound.
 """
 
 from __future__ import annotations
@@ -28,6 +27,8 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scenefile  # noqa: E402
@@ -109,6 +110,138 @@ def sound(clip: str) -> dict:
             "events": events, "bar": bar}
 
 
+def unavailable(reason: str) -> dict:
+    return {"ok": False, "reason": reason}
+
+
+def read_transcript(raw: bytes) -> dict:
+    def text(value):
+        # Also rejects isolated surrogate escapes and line breaks in checklist data.
+        return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+    def time(value):
+        return type(value) in (float, int) and 0 <= value <= sys.float_info.max
+
+    lines = raw.decode("utf-8").splitlines()
+    if not lines:
+        return unavailable("empty-output")
+    if len(lines) != 1:
+        return unavailable("invalid-output")
+    data = json.loads(lines[0])
+    if isinstance(data, dict):
+        if data.get("ok") is False and text(data.get("reason")):
+            return unavailable(data["reason"])
+        segments = data.get("segments")
+        if (data.get("ok") is True and text(data.get("engine")) and isinstance(segments, list) and all(
+                isinstance(s, dict) and time(s.get("start")) and time(s.get("end")) and s["start"] <= s["end"] and
+                text(s.get("text")) and isinstance(s.get("words"), list) and all(
+                    isinstance(w, dict) and time(w.get("t")) and text(w.get("text")) for w in s["words"])
+                for s in segments)):
+            return data
+    return unavailable("invalid-output")
+
+
+def transcript(clip: str, disabled: bool, audio: bool) -> dict:
+    if disabled:
+        return unavailable("disabled")
+    if not audio:
+        return unavailable("no-audio-stream")
+    override = os.environ.get("SEEDANCE_TRANSCRIBER")
+    command = ["node", str(Path(__file__).with_name("transcribe.cjs"))]
+    if override:
+        interpreter = {".py": [sys.executable], ".js": ["node"], ".cjs": ["node"]}.get(Path(override).suffix.lower(), [])
+        command = [*interpreter, override]
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            wav = os.path.join(folder, "audio.wav")
+            extracted = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vn", "-ac", "1", "-ar", "16000",
+                                        "-c:a", "pcm_s16le", wav], capture_output=True, timeout=120)
+            if extracted.returncode:
+                return unavailable("audio-extraction-failed")
+            done = subprocess.run([*command, wav], capture_output=True, timeout=120)
+            if done.returncode:
+                return unavailable(f"transcriber-exited-{done.returncode}")
+            return read_transcript(done.stdout)
+    except subprocess.TimeoutExpired:
+        return unavailable("timeout")
+    except OSError:
+        return unavailable("transcriber-unavailable")
+    except (ValueError, RecursionError):
+        return unavailable("invalid-output")
+
+
+NUMBER_WORDS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety".split(),
+                        [*range(21), *range(30, 100, 10)]))
+
+
+def spoken_tokens(line: str) -> list[str]:
+    clean = re.sub(r"[^\w\s]", "", line.lower())
+    clean = re.sub(r"\b[a-z](?:\s+[a-z]\b)+", lambda m: "".join(m.group().split()), clean)
+    return [str(NUMBER_WORDS.get(word, word)) for word in clean.split()]
+
+
+def coverage(line: list[str], segment: list[str]) -> float:
+    """Longest in-order match; neither missing nor inserted words end a match."""
+    row = [0] * (len(segment) + 1)
+    for word in line:
+        previous, row = row, [0]
+        for i, heard in enumerate(segment):
+            row.append(previous[i] + 1 if word == heard else max(row[-1], previous[i + 1]))
+    return row[-1] / len(line) if line else 0
+
+
+def written_starts(prompt: str) -> dict:
+    starts = {}
+    for block in scenefile.timed_blocks(prompt):
+        spans = scenefile.ranges(block.text)
+        for quote in scenefile.QUOTED.finditer(block.text):
+            line = next(s.strip() for s in quote.groups() if s)
+            start = next((s for s, _, pos in reversed(spans) if pos < quote.start()), block.start)
+            starts.setdefault(line, []).append(start)
+    return starts
+
+
+def compare_speech(heard: dict, prompt: str | None, flags: list[str]) -> list[str]:
+    if not heard["ok"]:
+        return [f"No transcript: {heard['reason']}. Someone has to listen to this take."]
+    segments = heard["segments"]
+    rows = [f"- {s['start']:g}–{s['end']:g} s: {s['text']}" for s in segments] or ["No speech segments found."]
+    if prompt is not None:
+        script = scenefile.dialogue_script(prompt)
+        starts = written_starts(prompt)
+        tokens = [spoken_tokens(s['text']) for s in segments]
+        if script and not segments:
+            flags.append(f"the script has {len(script)} line(s) and no speech was heard")
+        if segments and not script:
+            flags.append("the script has no lines and speech was heard (the model can invent words: listen)")
+        used = set()
+        for speaker, line in script:
+            planned = starts[line].pop(0) if starts.get(line) else None
+            words = spoken_tokens(line)
+            # Break equal scores in favour of a fresh segment, then clip order.
+            score, _, idx = max(((coverage(words, seg), i not in used, -i) for i, seg in enumerate(tokens)), default=(0, False, 0))
+            idx = -idx
+            # 80% heard, 50% partly heard: first settings, not tested accuracy thresholds.
+            status = "heard" if score >= 0.8 else "partly heard" if score >= 0.5 else "not heard"
+            if status != "heard":
+                flags.append(f'a scripted line was {status}: "{line}"')
+            when = ""
+            if status != "not heard":
+                used.add(idx)
+                at = segments[idx]["start"]
+                when = f" at {at:g} s"
+                if planned is not None and at > planned + 0.75:
+                    flags.append(f'"{line}" starts at {at:g} s; it is written for {planned:g} s')
+            rows.append(f'- {speaker}: "{line}" — **{status}**{when}')
+        for i, seg in enumerate(segments):
+            if i not in used:
+                phrase = f'"{seg["text"]}" at {seg["start"]:g} s'
+                rows.append(f'- **extra speech**: {phrase}')
+                flags.append(f'speech was heard that is not in the script: {phrase}')
+    return rows + ["", "The model has no speaker labels.",
+                   "It can invent words on a clip without speech, so where the transcript and the script disagree someone has to listen."]
+
+
 def grid(clip: str, at: float) -> list[int]:
     """Brightness of the frame at `at` seconds as nine cells, rows from the top."""
     raw = run(["ffmpeg", "-v", "error", "-ss", f"{at:.2f}", "-i", clip, "-frames:v", "1", "-vf", "scale=3:3:flags=area,format=gray", "-f", "rawvideo", "-"], binary=True)
@@ -124,6 +257,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("clip")
     parser.add_argument("--out", required=True)
     parser.add_argument("--prompt")
+    parser.add_argument("--no-transcript", action="store_true", help="skip local speech recognition")
     args = parser.parse_args(argv)
     if not os.path.isfile(args.clip):
         print(f"no such clip: {args.clip}")
@@ -178,7 +312,9 @@ def main(argv: list[str]) -> int:
     elif audio["mean_db"] is not None and audio["mean_db"] < -60:
         flags.append("the audio is silent")
 
-    measures = {"clip": os.path.basename(args.clip), "facts": facts, "asked": {"seconds": asked_seconds, "cuts": asked_cuts},
+    heard = transcript(args.clip, args.no_transcript, audio is not None)
+    heard_lines = compare_speech(heard, text if args.prompt else None, flags)
+    measures = {"transcript": heard, "clip": os.path.basename(args.clip), "facts": facts, "asked": {"seconds": asked_seconds, "cuts": asked_cuts},
                 "cuts": found_cuts, "motion_per_second": moving, "picture": look, "sound": audio, "brightness": grids, "flags": flags}
     with open(os.path.join(args.out, "measures.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(measures, handle, indent=1)
@@ -194,6 +330,7 @@ def main(argv: list[str]) -> int:
     for item in grids:
         c = item["cells"]
         lines.append(f"- **Brightest part of the frame, {item['shot']} at {item['at']:g} s:** {item['brightest']} (rows from the top: {c[0]} {c[1]} {c[2]} / {c[3]} {c[4]} {c[5]} / {c[6]} {c[7]} {c[8]})")
+    lines += ["", "## Heard (a machine's transcript)", "", *heard_lines]
     lines += ["", "## Flags from the measurements", ""] + ([f"- {flag}" for flag in flags] or ["- none"])
     by_eye = [
         "Identity: is it the person on the character sheet in every shot (face, hair, the two identifying details, wardrobe)?",
@@ -206,7 +343,7 @@ def main(argv: list[str]) -> int:
         "Space for the overlay: is the reserved area clear in every shot?",
     ]
     by_ear = [
-        "Speech: were the lines spoken exactly as written, once each, by the right voice? Any extra words? Say who listened.",
+        "Speech: were the lines spoken exactly as written, once each, by the right voice? Any extra words? Say who listened. Compare with the machine transcript above.",
         "Other sound: any music, echo or bubbling that was not asked for?",
     ]
     lines += ["", "## To answer by looking (sheet.jpg, the stills, last.png)", "",

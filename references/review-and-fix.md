@@ -36,9 +36,10 @@ It writes the contact sheet, a still from each shot, the last frame, the measure
 
 1. Read the **flags**: length, cuts that moved or were not asked for, seconds with almost no movement, missing audio.
 2. Look at `sheet.jpg`, the stills and `last.png` with the image tool, the character sheet and the plate beside them. If the tool's result says an image was omitted or could not be shown, you have not seen it: read it again before answering anything. Two reviews were once written from the measurements alone this way, and six of their answers were wrong.
-3. Answer every `Answer:` line in `review.md`. For speech, listen, or ask the user to; write who listened. The level line shows where sound is, not what was said.
-4. Write the `Verdict:` line: use whole, use from a to b seconds, retake with the one sentence to change, or drop.
-5. Add an entry to `findings.md`, for good takes as well as bad.
+3. Read **Heard (a machine's transcript)**. With the local model, the review lists speech segments by clip time. For each scripted line, **heard** means at least 80% of its words matched in order in one segment; **partly heard** means 50% to below 80%; **not heard** means fewer. These are starting thresholds, not accuracy estimates. The names come from the script, not the audio. The model can invent words even when nobody speaks. Listen where the words disagree, where speech is extra or late, or if there is no transcript.
+4. Answer every `Answer:` line in `review.md`. For speech, listen, or ask the user to; write who listened. A transcript never answers a question or passes a take.
+5. Write the `Verdict:` line: use whole, use from a to b seconds, retake with the one sentence to change, or drop.
+6. Add an entry to `findings.md`, for good takes as well as bad.
 
 `film.py status` shows a take as REVIEW OPEN until no line is blank.
 

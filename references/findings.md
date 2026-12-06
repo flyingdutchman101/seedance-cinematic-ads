@@ -49,6 +49,7 @@ Source for F15 to F28: our first reference-based film: five dialogue scenes of 6
 | F33 | An action written as leaning onto her forearms ended, in four of seven takes, with her head almost down on the divider. | Lighting rehearsal, 4 Dec, the last second of window-side, overcast, screen and two-colour | State where a movement stops: how far she leans and where her head ends. |
 | F34 | A five-second 480p draft with one reference image cost 380.33 units, took 67 to 85 s, and seven of them lowered the balance by exactly seven quotes (2,662.33). | Krea preflight and balance, 4 Dec | 76.07 units a second for a draft, as for the 10 s scene (F26). |
 | F28 | Character sheets from GPT Image showed skin patches and hair smears that carried into the video; sheets from Seedream 5.5 replaced them. | the film's workflow notes, stage 1 (a side-by-side we have not seen) | Sheets from Seedream 5.5. |
+| F35 | A local transcript got both lines of a ten-second scene right, but invented words on a clip without speech. | Speech trial, 6 Dec: the two segments were 1.67–3.31 s and 5.03–7.66 s. Voice-activity detection did not prevent the invented words on the other clip. | Compare the transcript with the script. Listen to disagreements; never let a transcript pass a take. |
 
 ## Not yet known: test before relying on
 

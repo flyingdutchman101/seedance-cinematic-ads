@@ -81,7 +81,7 @@ Both `approve` commands record what the user said; they are not the approval (ha
 
 - **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
 - **Finishing a draft.** Use the script for both draft and finish, with a DSHProxy that supports `--finish`. The Harness tools cannot finish drafts. Finishing has been tested against a stub only.
-- **Listening.** Nothing transcribes speech. Someone has to listen to every take.
+- **Listening.** With the Harness's local speech model, the review compares a machine transcript with the script. It has no speaker labels and can invent words on a clip without speech. If the words disagree, or the model is unavailable, someone has to listen.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
 
 ## Files

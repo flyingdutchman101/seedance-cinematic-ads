@@ -22,7 +22,23 @@ J, G, L, S = "scene_job.py", "film.py", "lint_prompt.py", "scenefile.py"
 FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}'
 PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}'
 CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
+R = "review_clip.py"
 M = [
+ # ---- machine speech is evidence, never a completed review ----
+ ("R01 reject exactly 80 percent", R, 'score >= 0.8', 'score > 0.8'),
+ ("R02 reject exactly 50 percent", R, 'score >= 0.5', 'score > 0.5'),
+ ("R03 lose missing-line flags", R, 'if status != "heard":', 'if status == "partly heard":'),
+ ("R04 lose partial-line flags", R, 'if status != "heard":', 'if status == "not heard":'),
+ ("R05 lose extra speech", R, 'if i not in used:', 'if False:'),
+ ("R06 ignore absent speech", R, 'if script and not segments:', 'if False:'),
+ ("R07 ignore speech in a silent scene", R, 'if segments and not script:', 'if False:'),
+ ("R08 accept late speech", R, 'at > planned + 0.75', 'at > planned + 1'),
+ ("R09 flag the timing boundary", R, 'at > planned + 0.75', 'at >= planned + 0.75'),
+ ("R10 ignore failed transcriber exit", R, 'if done.returncode:', 'if False:'),
+ ("R11 hide missing output", R, 'return unavailable("empty-output")', 'return unavailable("invalid-output")'),
+ ("R12 drop the unavailable reason", R, 'return unavailable(data["reason"])', 'return unavailable("failed")'),
+ ("R13 transcribe despite opt-out", R, 'if disabled:', 'if False:'),
+ ("R14 lose written beat timing", R, 'starts.setdefault(line, []).append(start)', 'starts.setdefault(line, []).append(block.start)'),
  # ---- the user's keeper choice and the picked draft ----
  ("K01 missing keeper accepted", G, 'out["creative"].append("Ask the user how to render keepers and record the choice in keeper.")', 'pass'),
  ("K02 invalid mode accepted", G, 'out["creative"].append("Set keeper.mode to finish-draft or new-take.")', 'pass'),
@@ -170,10 +186,10 @@ M = [
 ]
 
 
-def run_tests(copy: str) -> tuple[bool, str]:
+def run_tests(copy: str, *cases: str) -> tuple[bool, str]:
     """(all passed, the first failing test) for the pipeline tests of one copy."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run([sys.executable, os.path.join(copy, "scripts", "test_scene_pipeline.py"), "-f"],
+    done = subprocess.run([sys.executable, os.path.join(copy, "scripts", "test_scene_pipeline.py"), "-f", *cases],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     failed = [line.split(" ")[1] for line in done.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
     return done.returncode == 0, failed[0] if failed else ""
@@ -217,7 +233,7 @@ def main() -> int:
                 try:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original.replace(find, replace))
-                    passed, failing = run_tests(copy)
+                    passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy)
                 finally:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original)
