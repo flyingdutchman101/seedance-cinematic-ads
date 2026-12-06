@@ -350,6 +350,57 @@ class KeeperJobTest(Fixture):
         self.assertIn(words, out)
         self.assertEqual(self.calls('quote'), before)
 
+    def test_recorded_job_kinds(self):
+        import film, scene_job as jobs
+        self.draft(); self.review()
+        movie = film.Film(self.film)
+        scene = movie.scene('mara')
+        body, refs = jobs.prompt_body(movie, scene), jobs.references_of(movie, scene)
+        finish = {'from_take': 1, 'job_id': 'job-1'}
+        def kind(settings):
+            return jobs.job_kind(movie, scene, settings, body, refs)
+        shutil.copytree(os.path.dirname(self.take(1, 'job.json')), os.path.join(self.root, 'runs', 'other', 'take9'))
+        self.assertEqual(kind({'draft': True}), 'draft')
+        self.assertEqual(kind({'resolution': '4k', 'finish': finish}), 'finish')
+        for settings in (None, [], {}, {'draft': True, 'extra': 0}, {'draft': 'yes'}, {'draft': 1},
+                         {'draft': False}, {'resolution': '4k'}, {'resolution': '4k', 'finish': finish, 'draft': True},
+                         {'resolution': '4K', 'finish': finish}, {'resolution': 4, 'finish': finish},
+                         *({'resolution': '4k', 'finish': item} for item in (None, [], {**finish, 'extra': 1},
+                           *({**finish, 'from_take': n} for n in (False, 1.0, '1', 0, 9)),
+                           *({**finish, 'job_id': j} for j in ('', ' ', None, 1, 'JOB-1', 'other'))))):
+            with self.subTest(settings=settings), self.assertRaisesRegex(jobs.Stop, 'does not describe a job.*Nothing was sent'):
+                kind(settings)
+        with open(self.take(1, 'job.json'), encoding='utf-8') as handle:
+            job = json.load(handle)
+        for other in ({'resolution': '1080p'}, {'resolution': '4k', 'finish': finish}):
+            self.write(self.take(1, 'job.json'), json.dumps({**job, 'settings': other}))
+            with self.assertRaisesRegex(jobs.Stop, 'Nothing was sent'):
+                kind({'resolution': '4k', 'finish': finish})
+        movie.data['keeper'].update(mode='new-take', resolution='1080p')
+        self.assertEqual(kind({'resolution': '1080p'}), 'new-take')
+        for settings in ({'resolution': '1080p', 'finish': finish}, {'resolution': '1080p', 'extra': 1},
+                         {'resolution': '1080P'}, {'resolution': '720p'}):
+            with self.assertRaisesRegex(jobs.Stop, 'Nothing was sent'):
+                kind(settings)
+        self.assertEqual(len(self.calls('submit')), 1)  # Only the fixture's valid draft.
+
+    def test_finish_age_boundaries(self):
+        from datetime import datetime, timedelta, timezone
+        self.draft(); self.review()
+        with open(self.take(1, 'job.json'), encoding='utf-8') as handle:
+            job = json.load(handle)
+        for hours in (-1, 167, 169):
+            sent = datetime.now(timezone.utc) - timedelta(hours=hours)
+            self.write(self.take(1, 'job.json'), json.dumps({**job, 'at': sent.strftime('%Y-%m-%dT%H:%M:%SZ')}))
+            if hours == 167:
+                self.ok('quote', '--from-take', '1')
+            else:
+                self.refused('seven days', '--from-take', '1')
+
+    def test_change_keeper_at_brief_gate(self):
+        self.ok('upload')
+        self.refused('brief gate', '--from-take', '1')
+
     def test_new_keeper_uses_the_users_resolution(self):
         self.choice('new-take', '480p')
         self.ok('upload')
@@ -674,7 +725,7 @@ class TranscriptReviewTest(unittest.TestCase):
 
     def heard(self, prompt, *takes):
         data = {"ok": True, "engine": "stub", "segments": [
-            {"start": start, "end": start + 0.4, "text": text, "words": [{"t": start, "text": text.split()[0]}]}
+            {"start": start, "end": start + 0.4, "text": text, "words": [{"t": round(start + i * .02, 3), "text": w} for i, w in enumerate(text.split())]}
             for start, text in takes]}
         measures, md = self.review(f"print({json.dumps(data)!r})", prompt)
         self.assertEqual(measures["transcript"], data)
@@ -703,6 +754,56 @@ Guest: "Close that side door." "Walk down those stairs."
         self.assertIn('speech was heard that is not in the script: "Stairs those down walk!" at 6.25 s', flags)
         self.assertIn('"Five green C-R-M lights blink." starts at 1.76 s; it is written for 1 s', flags)
         self.assertFalse(any('"Close that side door." starts' in flag for flag in flags))
+
+    def test_one_word_serves_only_one_line(self):
+        flags, md = self.heard('DIALOGUE\nA: "Yes."\nB: "Yes."', (0, 'Yes'))
+        self.assertIn('a: "Yes." — **heard**', md)
+        self.assertIn('b: "Yes." — **not heard**', md)
+        self.assertIn('a scripted line was not heard: "Yes."', flags)
+
+    def test_scattered_matches_and_leftovers(self):
+        flags, md = self.heard('DIALOGUE\nA: "Try it today."', (0, 'Try the new cheap phone, it is not better, today'))
+        self.assertIn('"Try it today." — **partly heard**', md)
+        self.assertIn('speech was heard that is not in the script: "the new cheap phone, is not better," at 0.02 s', flags)
+        flags, md = self.heard('DIALOGUE\nA: "No."', (0, 'I know no one'))
+        self.assertIn('"No." — **heard** at 0.04 s', md)
+        self.assertIn('speech was heard that is not in the script: "I know one" at 0 s', flags)
+
+    def test_line_order_and_early_first_word(self):
+        flags, md = self.heard('THE TAKE · 0–5 s\n3–4 says "Stop."\nDIALOGUE\nA: "Stop."\nB: "Go."', (1, 'Go. uh Stop.'))
+        self.assertIn('"Stop." starts at 1.04 s; it is written for 3 s', flags)
+        self.assertIn('lines were heard in another order than the script: "Go." at 1 s comes before "Stop." at 1.04 s', flags)
+        self.assertIn('speech was heard that is not in the script: "uh" at 1.02 s', flags)
+
+    def test_invalid_transcriber_records(self):
+        segment = {'start': 0, 'end': 1, 'text': 'Go', 'words': [{'t': 0, 'text': 'Go'}]}
+        def output(patch):
+            return f"print({json.dumps({'ok': True, 'engine': 'stub', 'segments': [{**segment, **patch}]})!r})"
+        for stub in (output({}) + "\nprint('again')", output({'start': -1}), output({'start': 2}),
+                     output({'words': {}}), output({'words': [{}]}), output({'text': 'bad\x00text'}),
+                     "print('[' * 5000 + '0' + ']' * 5000)"):
+            with self.subTest(stub=stub):
+                measures, md = self.review(stub)
+                self.assertEqual(measures['transcript'], {'ok': False, 'reason': 'invalid-output'})
+                self.assertIn('No transcript: invalid-output.', md)
+
+    def test_locked_wav_preserves_transcript(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        import review_clip
+        helper = self.root / 'stub.py'
+        helper.write_text('print(\'{"ok":true,"engine":"stub","segments":[]}\')', encoding='utf-8')
+        unlink = os.unlink
+        def locked(path, *args, **kwargs):
+            if os.path.basename(path) == 'audio.wav':
+                raise PermissionError('still open')
+            return unlink(path, *args, **kwargs)
+        with patch.dict(os.environ, SEEDANCE_TRANSCRIBER=str(helper)), patch.object(tempfile, 'tempdir', str(self.root)), \
+                patch.object(os, 'unlink', locked), redirect_stdout(StringIO()):
+            self.assertEqual(review_clip.main([str(self.clip), '--out', str(self.root)]), 0)
+        measures = json.loads((self.root / 'measures.json').read_text(encoding='utf-8'))
+        self.assertEqual(measures['transcript'], {'ok': True, 'engine': 'stub', 'segments': []})
 
     def test_no_segments_with_a_script(self):
         flags, md = self.heard(SCENE)
@@ -1001,6 +1102,31 @@ class BriefKeeperTest(Fixture):
         self.assertEqual(self.job("upload")[0], 1)
         self.assertEqual(self.job("quote", "--draft")[0], 1)
         self.assertEqual(self.calls(), [])
+
+    def test_answer_length_and_word_count(self):
+        for answer in ('yes 1080p!', 'a b c def'):
+            self.manifest['keeper']['asked'] = answer
+            self.blocked('In keeper.asked record who answered, when, and their words.')
+
+    def test_resolution_case(self):
+        self.manifest['keeper'].update(mode='finish-draft', resolution='4K')
+        self.blocked('For finish-draft, set keeper.resolution to one of 1080p, 4k.')
+
+    def test_stale_coverage_explained(self):
+        note = 'the brief gate now also covers how keepers are rendered (keeper), which this approval did not; ask the user and approve again'
+        for fields in (None, ['title', 'brief', 'code']):
+            record = {'files': 'older fingerprint', 'by': 'owner approved earlier'}
+            if fields is not None:
+                record['fields'] = fields
+            self.raw(lambda data: data['approvals'].update(brief=record))
+            code, out = self.status('--require', 'brief')
+            self.assertEqual(code, 1, out)
+            self.assertIn('a file changed after the approval was recorded', out)
+            self.assertIn(note, out)
+        self.assertEqual(script('film.py', 'approve', self.film, 'brief', '--by', 'owner approved today')[0], 0)
+        with open(self.film, encoding='utf-8') as handle:
+            self.assertEqual(set(json.load(handle)['approvals']['brief']['fields']), {'title', 'brief', 'code', 'keeper'})
+        self.assertEqual(self.status('--require', 'brief')[0], 0)
 
     def test_each_keeper_field_reopens_brief(self):
         self.manifest["keeper"]["resolution"] = "1080p"

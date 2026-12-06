@@ -174,7 +174,7 @@ def draft_source(movie, scene, number, body, refs) -> dict:
         return value if isinstance(value, dict) else {}
 
     job, quote, status = record('job.json'), record('quote.json'), record('status.json')
-    if not gates.words_of(job.get('id')) or job.get('settings') != {'draft': True}:
+    if not gates.words_of(job.get('id')) or job.get('settings') != {'draft': True} or job['settings']['draft'] is not True:
         raise Stop('Pick a sent draft of this scene, or draft again.')
     if status.get('status') != 'completed' or status.get('id') != job['id']:
         raise Stop('Collect the completed draft before finishing it.')
@@ -203,17 +203,46 @@ def keeper_settings(movie, scene, resolution, source, body, refs) -> dict:
             raise Stop('Use --from-take N to name the reviewed draft the user picked.')
         settings['finish'] = draft_source(movie, scene, source, body, refs)
     elif keeper.get('mode') != 'new-take' or source is not None:
-        raise Stop('For new-take, omit --from-take. To finish a draft, change the choice at the creative gate.')
+        raise Stop('For new-take, omit --from-take. To finish a draft, change the choice at the brief gate.')
     return settings
 
 
-def job_options(scene, urls: list[str], settings: dict) -> list[str]:
-    if "finish" in settings:
+def job_kind(movie, scene, settings, body, refs) -> str:
+    """Check a recorded job against the current choice and, for a finish, the picked draft."""
+    refusal = "The take's record does not describe a job this script makes. Nothing was sent."
+    if not isinstance(settings, dict):
+        raise Stop(refusal)
+    keys = set(settings)
+    if keys == {'draft'} and settings['draft'] is True:
+        return 'draft'
+    keeper = movie.data.get('keeper')
+    resolution = settings.get('resolution')
+    if not isinstance(keeper, dict) or resolution != keeper.get('resolution'):
+        raise Stop(refusal)
+    if keys == {'resolution'} and keeper.get('mode') == 'new-take' and keeper.get('resolution') in ('480p', '720p', '1080p'):
+        return 'new-take'
+    if keys == {'finish', 'resolution'} and keeper.get('mode') == 'finish-draft' and keeper.get('resolution') in ('1080p', '4k'):
+        source = settings['finish']
+        if (isinstance(source, dict) and set(source) == {'from_take', 'job_id'} and
+                type(source['from_take']) is int and source['from_take'] > 0 and gates.words_of(source['job_id'])):
+            try:
+                draft = draft_source(movie, scene, source['from_take'], body, refs)
+            except Stop as stop:
+                raise Stop(f'{refusal} {stop}') from None
+            if source['job_id'] != draft['job_id']:
+                raise Stop(f'{refusal} The picked draft no longer matches this quote.')
+            return 'finish'
+    raise Stop(refusal)
+
+
+def job_options(movie, scene, settings, body, refs) -> list[str]:
+    kind = job_kind(movie, scene, settings, body, refs)
+    if kind == 'finish':
         return ["--finish", settings["finish"]["job_id"], "--resolution", settings["resolution"]]
     options = ["--duration", str(int(scene["seconds"]))]
-    for url in urls:
+    for url, _ in refs:
         options += ["--reference", url]
-    options += ["--draft"] if settings.get("draft") else ["--resolution", settings["resolution"]]
+    options += ["--draft"] if kind == "draft" else ["--resolution", settings["resolution"]]
     return options
 
 
@@ -273,7 +302,7 @@ def cmd_quote(args) -> int:
     open_take = next((n for n, folder in takes if not closed(folder)), None)
     number = open_take if open_take is not None else (takes[-1][0] + 1 if takes else 1)
     prompt = [] if "finish" in settings else ["--prompt", body]
-    answer = bridge(root, ["quote", MODEL, ROUTE, *prompt, *job_options(scene, urls, settings)])
+    answer = bridge(root, ["quote", MODEL, ROUTE, *prompt, *job_options(movie, scene, settings, body, refs)])
     if not answer.get("ok"):
         if "finish" in settings and answer.get("code") == "KREA_BAD_REQUEST":
             raise Stop("This DSHProxy cannot finish a draft yet. Use a build with --finish.")
@@ -300,7 +329,7 @@ def cmd_quote(args) -> int:
     return 0
 
 
-def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str]]:
+def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str], list[str]]:
     """The take's quote, if it still describes the prompt, references and settings on disk."""
     folder = take_folder(movie, scene["id"], number)
     path = os.path.join(folder, "quote.json")
@@ -308,24 +337,19 @@ def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str]]:
         raise Stop(f"Take {number} of {scene['id']} has no quote. Run `quote` first.")
     quote = read_json(path)
     refs, body = references_of(movie, scene), prompt_body(movie, scene)
-    urls = [url for url, _ in refs]
+    options = job_options(movie, scene, quote.get('settings') if isinstance(quote, dict) else None, body, refs)
     if quote.get("fingerprint") != fingerprint(body, refs, quote.get("settings", {}), scene["seconds"]):
         raise Stop("The prompt, the references or the settings changed since the quote. Quote again and ask again.")
-    settings = quote['settings']
-    if not settings.get('draft'):
-        source = settings.get('finish', {}).get('from_take')
-        if settings != keeper_settings(movie, scene, settings.get('resolution'), source, body, refs):
-            raise Stop('The picked draft no longer matches this quote. Quote again and ask again.')
     if not isinstance(quote.get("units"), (int, float)) or quote["units"] <= 0 or quote.get("affordable") is not True:
         raise Stop("The quote has no usable amount, or the balance does not cover it.")
-    return quote, body, urls
+    return quote, body, options, [url for url, _ in refs]
 
 
 def cmd_approve(args) -> int:
     movie, scene = load(args)
     if not args.by.strip():
         raise Stop("Record who approved, when, and their words.")
-    quote, _, _ = checked_quote(movie, scene, args.take)
+    quote, _, _, _ = checked_quote(movie, scene, args.take)
     folder = take_folder(movie, scene["id"], args.take)
     if closed(folder):
         raise Stop("This take was already sent, or a send of it was started. A new take needs a new quote.")
@@ -354,7 +378,7 @@ def cmd_submit(args) -> int:
     with os.fdopen(handle, "w", encoding="utf-8") as started:
         json.dump({"at": now(), "state": "checking"}, started)
     try:
-        quote, body, urls = checked_quote(movie, scene, args.take)
+        quote, body, options, urls = checked_quote(movie, scene, args.take)
         approval_path = os.path.join(folder, "approval.json")
         if not os.path.isfile(approval_path):
             raise Stop("No approval is recorded for this take. Show the quote to the user, then `approve`.")
@@ -375,7 +399,7 @@ def cmd_submit(args) -> int:
     # From here on, whatever happens, the take stays closed unless Krea says it sent nothing.
     write_json(claim, {"at": now(), "cap": cap, "fingerprint": quote["fingerprint"]})
     prompt = [] if "finish" in quote["settings"] else [body]
-    answer = bridge(root, ["submit", MODEL, ROUTE, "--max-units", cap, "--confirm-charge", *job_options(scene, urls, quote["settings"]), *prompt], timeout=240)
+    answer = bridge(root, ["submit", MODEL, ROUTE, "--max-units", cap, "--confirm-charge", *options, *prompt], timeout=240)
     if not answer.get("ok"):
         if answer.get("code") in NOT_SENT:
             os.remove(claim)

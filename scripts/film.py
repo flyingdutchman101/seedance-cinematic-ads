@@ -247,7 +247,8 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             sizes = ("1080p", "4k") if mode == "finish-draft" else ("480p", "720p", "1080p")
             if keeper.get("resolution") not in sizes:
                 out["brief"].append(f"For {mode}, set keeper.resolution to one of {', '.join(sizes)}.")
-        if len(words_of(keeper.get("asked"))) < 10:
+        asked = words_of(keeper.get("asked"))
+        if len(asked) < 10 or len(asked.split()) < 4:
             out["brief"].append("In keeper.asked record who answered, when, and their words.")
 
     # ---- creative: the idea, the scenes, the people, the script and the lighting decision ----
@@ -492,6 +493,14 @@ def gate_report(film: Film, scene_id: str | None = None) -> list[tuple[str, bool
         recorded = film.approved_files(gate)
         if film.approval(gate) and recorded is not None and recorded != files_fingerprint(film, gate):
             found[gate].append("a file changed after the approval was recorded; show the change to the user and ask again")
+            fields, _ = gate_covers(film, gate)
+            covered = film._approval(gate).get('fields')
+            # Of records predating field lists, the known scope change is the brief's keeper.
+            missing = (fields.keys() - set(strings(covered)) if isinstance(covered, list)
+                       else {'keeper'} if gate == 'brief' else set())
+            for field in sorted(missing):
+                label = 'how keepers are rendered (keeper)' if field == 'keeper' else field
+                found[gate].append(f'the {gate} gate now also covers {label}, which this approval did not; ask the user and approve again')
         out.append((gate, not found[gate] and bool(film.approval(gate)), found[gate], film.approval(gate)))
     return out
 
@@ -583,7 +592,7 @@ def cmd_approve(args) -> int:
         film.data["approvals"] = {}          # whatever was there held no approval
     film.data["approvals"][args.gate] = {
         "by": args.by.strip(), "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "files": files_fingerprint(film, args.gate)}
+        "files": files_fingerprint(film, args.gate), "fields": sorted(gate_covers(film, args.gate)[0])}
     with open(film.path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(film.data, handle, indent=1, ensure_ascii=False)
     print(f"recorded: gate '{args.gate}' approved by: {args.by.strip()}")

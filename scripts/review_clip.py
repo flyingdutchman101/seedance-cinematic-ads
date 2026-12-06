@@ -152,7 +152,7 @@ def transcript(clip: str, disabled: bool, audio: bool) -> dict:
         interpreter = {".py": [sys.executable], ".js": ["node"], ".cjs": ["node"]}.get(Path(override).suffix.lower(), [])
         command = [*interpreter, override]
     try:
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             wav = os.path.join(folder, "audio.wav")
             extracted = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vn", "-ac", "1", "-ar", "16000",
                                         "-c:a", "pcm_s16le", wav], capture_output=True, timeout=120)
@@ -180,14 +180,57 @@ def spoken_tokens(line: str) -> list[str]:
     return [str(NUMBER_WORDS.get(word, word)) for word in clean.split()]
 
 
-def coverage(line: list[str], segment: list[str]) -> float:
-    """Longest in-order match; neither missing nor inserted words end a match."""
-    row = [0] * (len(segment) + 1)
+def timed_words(segment):
+    """Keep the original spelling and first word time beside each normalised token."""
+    words = [(piece, w['t']) for w in segment['words'] for piece in w['text'].split()]
+    if not words:  # Some recognisers give only segment times.
+        words = [(piece, segment['start']) for piece in segment['text'].split()]
+    tokens = []
+    i = 0
+    while i < len(words):
+        start = i
+        i += 1
+        def letter(index):
+            return re.fullmatch('[a-z]', re.sub(r'[^\w]', '', words[index][0]), re.I)
+        if letter(start):
+            while i < len(words) and letter(i):
+                i += 1
+        raw = ' '.join(w for w, _ in words[start:i])
+        norm = spoken_tokens(raw)
+        tokens.append((''.join(norm), raw, words[start][1], i - start))
+    return tokens
+
+
+def alignment(line, segment, used, lo, hi):
+    """Longest in-order match in this window; keep the positions to consume."""
+    row = [()] * (hi - lo + 1)
     for word in line:
-        previous, row = row, [0]
-        for i, heard in enumerate(segment):
-            row.append(previous[i] + 1 if word == heard else max(row[-1], previous[i + 1]))
-    return row[-1] / len(line) if line else 0
+        previous, row = row, [()]
+        for col, pos in enumerate(range(lo, hi)):
+            best = max(row[-1], previous[col + 1], key=len)
+            if pos not in used and word == segment[pos][0]:
+                best = max(best, previous[col] + (pos,), key=len)
+            row.append(best)
+    return row[-1]
+
+
+def line_match(line, segment, used):
+    # First settings, not measured accuracy: 80% heard within 2x the line length,
+    # 50% partly heard, and 0.75 seconds' tolerance either side of the planned start.
+    positions = alignment(line, segment, used, 0, len(segment))
+    score = len(positions) / len(line) if line else 0
+    if score >= 0.8:
+        for lo in range(len(segment)):
+            if lo in used or segment[lo][0] not in line:
+                continue
+            hi, span = lo, 0
+            while hi < len(segment) and span + segment[hi][3] <= 2 * len(line):
+                span += segment[hi][3]
+                hi += 1
+            compact = alignment(line, segment, used, lo, hi)
+            if len(compact) / len(line) >= 0.8:
+                return 2, compact
+    return (1 if score >= 0.5 else 0), positions
 
 
 def written_starts(prompt: str) -> dict:
@@ -209,33 +252,40 @@ def compare_speech(heard: dict, prompt: str | None, flags: list[str]) -> list[st
     if prompt is not None:
         script = scenefile.dialogue_script(prompt)
         starts = written_starts(prompt)
-        tokens = [spoken_tokens(s['text']) for s in segments]
+        tokens = [timed_words(s) for s in segments]
         if script and not segments:
             flags.append(f"the script has {len(script)} line(s) and no speech was heard")
         if segments and not script:
             flags.append("the script has no lines and speech was heard (the model can invent words: listen)")
-        used = set()
+        used = [set() for _ in segments]
+        latest = None
         for speaker, line in script:
             planned = starts[line].pop(0) if starts.get(line) else None
             words = spoken_tokens(line)
-            # Break equal scores in favour of a fresh segment, then clip order.
-            score, _, idx = max(((coverage(words, seg), i not in used, -i) for i, seg in enumerate(tokens)), default=(0, False, 0))
-            idx = -idx
-            # 80% heard, 50% partly heard: first settings, not tested accuracy thresholds.
-            status = "heard" if score >= 0.8 else "partly heard" if score >= 0.5 else "not heard"
+            matches = [(level, len(pos), -i, pos) for i, segment in enumerate(tokens)
+                       for level, pos in [line_match(words, segment, used[i])]]
+            level, _, neg_idx, positions = max(matches, default=(0, 0, 0, ()))
+            idx = -neg_idx
+            status = ('not heard', 'partly heard', 'heard')[level]
             if status != "heard":
                 flags.append(f'a scripted line was {status}: "{line}"')
             when = ""
             if status != "not heard":
-                used.add(idx)
-                at = segments[idx]["start"]
+                used[idx].update(positions)
+                at = tokens[idx][positions[0]][2]
+                if latest is not None and at < latest[0]:
+                    flags.append(f'lines were heard in another order than the script: "{line}" at {at:g} s comes before "{latest[1]}" at {latest[0]:g} s')
+                else:
+                    latest = at, line
                 when = f" at {at:g} s"
-                if planned is not None and at > planned + 0.75:
+                if planned is not None and abs(at - planned) > 0.75:
                     flags.append(f'"{line}" starts at {at:g} s; it is written for {planned:g} s')
             rows.append(f'- {speaker}: "{line}" — **{status}**{when}')
-        for i, seg in enumerate(segments):
-            if i not in used:
-                phrase = f'"{seg["text"]}" at {seg["start"]:g} s'
+        for segment, taken in zip(tokens, used):
+            leftover = [w for i, w in enumerate(segment) if i not in taken]
+            if leftover:
+                raw = ' '.join(w[1] for w in leftover)
+                phrase = f'"{raw}" at {leftover[0][2]:g} s'
                 rows.append(f'- **extra speech**: {phrase}')
                 flags.append(f'speech was heard that is not in the script: {phrase}')
     return rows + ["", "The model has no speaker labels.",
