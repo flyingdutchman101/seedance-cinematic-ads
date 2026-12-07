@@ -391,9 +391,9 @@ def encoded_levels(path):
     return {'input_i':i if i > -70 else -math.inf, 'input_tp':tp}
 
 
-def mux(tmp,audio,filt,out):
-    tool(['ffmpeg','-nostdin','-v','error','-n','-i','picture.mp4','-i',audio,'-map','0:v','-map','1:a',
-          '-c:v','copy','-af',filt,'-ar','48000','-c:a','aac','-b:a','192k','-movflags','+faststart',out],tmp)
+def mux(tmp,audio,filt,out,*,audio_only=False):
+    inputs = ['-i',audio,'-map','0:a'] if audio_only else ['-i','picture.mp4','-i',audio,'-map','0:v','-map','1:a','-c:v','copy']
+    tool(['ffmpeg','-nostdin','-v','error','-n',*inputs,'-af',filt,'-ar','48000','-c:a','aac','-b:a','192k','-movflags','+faststart',out],tmp)
 
 
 PEAK_LIMIT = -1.5
@@ -408,14 +408,14 @@ def correction(target,integrated,peak):
     return gain
 
 
-def finish_sound(tmp,source,target,adjust_loudness):
+def finish_sound(tmp,source,target,adjust_loudness,*,audio_only=False):
     """Meter every AAC encode; publish only a measured, compliant result."""
-    final = tmp/'film.mp4'
+    final = tmp/('sound.m4a' if audio_only else 'film.mp4')
     total_gain = 0.0
 
     def encode_and_measure():
         # Always encode from PCM. Corrections accumulate, but codec losses do not.
-        mux(tmp,source,f'volume={total_gain}dB','candidate.mp4')
+        mux(tmp,source,f'volume={total_gain}dB','candidate.mp4',audio_only=audio_only)
         (tmp/'candidate.mp4').replace(final)
         return encoded_levels(final)
 
@@ -443,13 +443,17 @@ def finish_sound(tmp,source,target,adjust_loudness):
     return stats
 
 
-def encode(tmp,target,edit):
+def has_sound(edit):
     audio = edit.data['audio']
     active = (audio['clips'] and any('clip' in s and stream(edit.media[s['clip']],'audio') for s in edit.data['video']))
     active = active or any(m['gain'] or any(w['gain'] for w in m.get('loud',[])) for m in audio.get('music',[]))
-    if not active and not any(e['gain'] for e in audio.get('extra',[])):
+    return bool(active or any(e['gain'] for e in audio.get('extra',[])))
+
+
+def encode(tmp,target,edit,*,audio_only=False):
+    if not has_sound(edit):
         print('No sound source is active: rendering silence without loudness normalisation.')
-        return finish_sound(tmp,'mix.wav',target,False)
+        return finish_sound(tmp,'mix.wav',target,False,audio_only=audio_only)
     stats = levels(tmp/'mix.wav',target)
     measured = float(stats['input_i'])
     if target-measured > 20 and (math.isfinite(measured) or edit.length >= 0.4):
@@ -464,7 +468,14 @@ def encode(tmp,target,edit):
         filt = f'volume={min(0,-2.5-peak)}dB' if math.isfinite(peak) else 'anull'
     # Keep the normalised PCM: any correction is one fixed gain, not a second lossy generation.
     tool(['ffmpeg','-nostdin','-v','error','-n','-i','mix.wav','-af',filt,'-ar','48000','-c:a','pcm_f32le','norm.wav'],tmp)
-    return finish_sound(tmp,'norm.wav',target,True)
+    return finish_sound(tmp,'norm.wav',target,True,audio_only=audio_only)
+
+
+def render_sound(edit,tmp):
+    """Write metered sound.m4a in an empty work folder, or return None for no sound."""
+    if not has_sound(edit): return None
+    mix_sound(edit,tmp)
+    return encode(tmp,edit.data['audio'].get('loudness', -14),edit,audio_only=True)
 
 
 def verify_takes(edit,draft):
@@ -527,26 +538,32 @@ def render(edit,draft):
         picture(edit,tmp,draft)
         target = edit.data['audio'].get('loudness',-14)
         stats = encode(tmp,target,edit)
-        output = tmp/'film.mp4'
-        info = probe(output)
-        vid = stream(info,'video')
-        finite = lambda k: float(stats[k]) if math.isfinite(float(stats[k])) else None
-        data = {'width':vid['width'],'height':vid['height'],'seconds':float(info['format']['duration']),
-                'fps':float(Fraction(vid['avg_frame_rate'])),'has_sound':bool(stream(info,'audio')),
-                'integrated_lufs':finite('input_i'),'true_peak_db':finite('input_tp'),'timeline':edit.rows,
-                'loudness_limited_by_peak':stats['loudness_limited_by_peak'],
-                'overlays':edit.data.get('overlays',[]),'captions':edit.data.get('captions',[]),'audio':edit.data['audio']}
-        report = tmp/'report.json'
-        report.write_text(json.dumps(data,indent=2)+'\n',encoding='utf8',newline='\n')
-        # Never replace either name, including when a second render wins the race.
-        try:
-            publish(output,path)
-            try: publish(report,measures)
-            except BaseException:
-                path.unlink()
-                raise
-        except FileExistsError as exc:
-            raise Stop('Output already exists. Choose a new name.') from exc
+        publish_film(edit,tmp,path,stats)
+
+
+def publish_film(edit,tmp,path,stats,extra=None):
+    measures = path.with_suffix('.measures.json')
+    output = tmp/'film.mp4'
+    info = probe(output)
+    vid = stream(info,'video')
+    finite = lambda k: float(stats[k]) if math.isfinite(float(stats[k])) else None
+    data = {'width':vid['width'],'height':vid['height'],'seconds':float(info['format']['duration']),
+            'fps':float(Fraction(vid['avg_frame_rate'])),'has_sound':bool(stream(info,'audio')),
+            'integrated_lufs':finite('input_i'),'true_peak_db':finite('input_tp'),'timeline':edit.rows,
+            'loudness_limited_by_peak':stats['loudness_limited_by_peak'],
+            'overlays':edit.data.get('overlays',[]),'captions':edit.data.get('captions',[]),'audio':edit.data['audio']}
+    data.update(extra or {})
+    report = tmp/'report.json'
+    report.write_text(json.dumps(data,indent=2)+'\n',encoding='utf8',newline='\n')
+    # Never replace either name, including when a second render wins the race.
+    try:
+        publish(output,path)
+        try: publish(report,measures)
+        except BaseException:
+            path.unlink()
+            raise
+    except FileExistsError as exc:
+        raise Stop('Output already exists. Choose a new name.') from exc
     print(f'Saved {path.name} and {measures.name}. Watch and listen to the result.')
 
 

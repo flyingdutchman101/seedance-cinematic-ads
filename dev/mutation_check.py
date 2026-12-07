@@ -24,7 +24,40 @@ PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "pla
 CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
 R, A = "review_clip.py", "assemble.py"
 I = 'image_job.py'
+T = 'motion.py'
 M = [
+ ("M29 lose exclusive send lock", T, "with exclusive(edit.record('.motion.lock')):", 'if True:'),
+ ("M30 consume final output name for the download", T, ' or path == edit.output:', ':'),
+ ("M31 retry an archived unknown create", T, "and r['outcome'] == 'unknown' for r in history[:-1]", "and False for r in history[:-1]"),
+ ("M32 restart a fade at a cut", T, 'v=value(lo),e=', 'v=v0,e='),
+ ("M01 forget the upload hash", T, "str(path), '--sha256', digest", "str(path)"),
+ ("M02 reuse stale uploads", T, "if entry.get('sha256') != digest:", "if not entry:"),
+ ("M03 skip a card upload", T, "[row['source'] for row in self.rows]", "[r['source'] for r in self.rows if r['source'].endswith('.mp4')]"),
+ ("M04 audible Motion clips", T, 'volume=0)', 'volume=1)'),
+ ("M05 lose source trim", T, "startAt=seg['in']", 'startAt=0'),
+ ("M06 lose overlay centre", T, "x=item['x']+iw/2", "x=item['x']"),
+ ("M07 repeat caption arrival after cut", T, 'if a >= start:', 'if True:'),
+ ("M08 drop fade out", T, "b-item.get('fade_out',0)", 'b'),
+ ("M09 create a duplicate current project", T, "and old['sha256'] == digest", 'and False'),
+ ("M10 retry unknown create silently", T, "== 'unknown' and not again", "== 'never' and not again"),
+ ("M11 lose project history", T, 'history=history)', 'history=[])'),
+ ("M12 ignore warning lint severity", T, "all(issue['severity'] == 'info' for issue in issues)", 'True'),
+ ("M13 ignore drawing errors", T, 'clean = not errors and', 'clean ='),
+ ("M14 skip clean sheet gate", T, "checked.get('clean') is not True or ", ''),
+ ("M15 accept stale local check", T, "checked.get('revision') != rec['revision']", 'False'),
+ ("M16 accept three approval words", T, 'len(by.split()) < 4', 'len(by.split()) < 3'),
+ ("M17 allow duplicate charge", T, 'if closed and not args.another:', 'if False:'),
+ ("M18 reuse approval words", T, "if any(x['by'].casefold()", "if False and any(x['by'].casefold()"),
+ ("M19 skip live revision check", T, "result['revision'] != checked['revision']", 'False'),
+ ("M20 treat every export failure as not sent", T, "reply.get('code') in jobs.NOT_SENT:\n        row.update", "True:\n        row.update"),
+ ("M21 export without supported command", T, "args.command == 'export' and 'video motion export krea'", "False and 'video motion export krea'"),
+ ("M22 remove explicit charge confirmation", T, "args.size,'--confirm-charge'", 'args.size'),
+ ("M23 omit the collected balance difference", T, "row['before']-row['after']", "row['after']-row['before']"),
+ ("M24 accept wrong picture length", T, 'abs(seconds-edit.length) > 2/', 'abs(seconds-edit.length) > 200/'),
+ ("M25 accept oversized downloads", T, 'if total > limit:', 'if False:'),
+ ("M26 ignore missing MP4 signature", T, "if f.read(12)[4:8] != b'ftyp':", 'if False:'),
+ ("M27 ignore missing review hash", T, 'if required: raise Stop(', 'if False: raise Stop('),
+ ("M28 skip the final take gate", T, '    assemble.verify_takes(edit, False)', '    pass'),
  ("I01 skip image gates", I, 'if blocked:', 'if False:'),
  ("I02 ignore missing identifying detail", I, 'if detail.strip() and detail not in body:', 'if False:'),
  ("I03 accept overlong prompt", I, 'if len(raw) > 16000:', 'if False:'),
@@ -320,7 +353,7 @@ def main() -> int:
             copies.put(copy)
         first = copies.get()
         def suite(file):
-            return {A: 'test_assemble.py', I: 'test_image_job.py'}.get(file, 'test_scene_pipeline.py')
+            return {A: 'test_assemble.py', I: 'test_image_job.py', T: 'test_motion.py'}.get(file, 'test_scene_pipeline.py')
 
         for tests in sorted({suite(file) for _, file, _, _ in chosen}):
             passed, failing = run_tests(first, suite=tests)

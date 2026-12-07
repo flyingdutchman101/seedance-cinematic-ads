@@ -36,6 +36,10 @@ The script now states the draft's length, so the quote covers the whole take. Th
 
 **Always quote.** On 2026-12-07 a 1920 x 1080 image without a style image was quoted at 14.81 units and charged 14.815. The skill's image script then made one real character sheet: 3072 x 1024 with two casting photos as style images at 0.8, quoted at 37.78 units and charged 37.7778. These are two live readings, not a price list. Apart from that one sheet the script is tested against a stub.
 
+## The Motion picture route
+
+`scripts/motion.py` uploads the edit's picture sources, then sends a picture-only document to Krea Motion. Ask before sending files or text. Upload, project creation, lint, preview and project reads are free. Building the document and mixing the final sound are local. Export makes an MP4 of the project and may be charged. An export cannot be quoted; nothing limits its cost except the balance. The balance before is recorded and compared after. Ask for the user's words for each export; see `post.md` for the steps and limits.
+
 ## The scene route through the Harness tools
 
 Use this instead of the script **when `video_upload` is among your tools and the tools can honor the keeper choice**. Use the script from the first draft for `finish-draft`: it needs the original quote fingerprint. Use the script for a new keeper if its resolution differs from the tool's listed resolution. The tool that sends a paid job then asks the user itself, showing what it sends. When `video_upload` is not there, use the script route above. Record which route a take used.
