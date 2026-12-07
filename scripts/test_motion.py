@@ -121,7 +121,7 @@ class MotionTest(unittest.TestCase):
             layers[id] = row
             if s == 's1':
                 row['textAnim'] = {'unit': 'word', 'stagger': 0.12, 'duration': 0.28,
-                    'start': a, 'from': {'opacity': 0, 'y': 8, 'blur': 8}}
+                    'start': 0, 'from': {'opacity': 0, 'y': 8, 'blur': 8}}
         return dict(width=320, height=180, fps=25, background='#000000', assets=asset,
             scenes=scenes, layers=layers)
 
@@ -224,6 +224,77 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(len(self.calls()), n)
         self.export_cmd('--another', by='Please send one more export')
         self.assertEqual(len(json.loads(self.project.read_text())['exports']), 2)
+
+    def export_count(self):
+        return sum(c[:2] == ['motion', 'export'] for c in self.calls())
+
+    def assert_timing_refusal(self):
+        text = self.export_cmd(good=False)
+        self.assertEqual(self.export_count(), 0)
+        for part in ('1 caption is up for less time than Krea advises for reading', 'contact sheet',
+                     'user accepts', '--accept-caption-timing'):
+            self.assertIn(part, text)
+
+    def test_export_recorded_caption_advice(self):
+        self.checked()
+        self.reply['lint']['issues'] = [self.advice()]
+        self.run_cmd('check')
+        self.reply['lint']['issues'] = []
+        self.assert_timing_refusal()
+        text = self.export_cmd('--accept-caption-timing')
+        self.assertEqual(self.export_count(), 1)
+        self.assertIn("Caption timing was accepted against Krea's advice for 1 caption.", text)
+        self.assertEqual(json.loads(self.project.read_text())['exports'][0].get('accepted_caption_timing'), [])
+
+    def test_export_changed_caption_advice(self):
+        self.checked()
+        self.reply['lint']['issues'] = [self.advice()]
+        self.run_cmd('check')
+        self.reply['lint']['issues'].append(self.advice('s2', 0))
+        text = self.export_cmd('--accept-caption-timing')
+        self.assertIn("Caption timing was accepted against Krea's advice for 2 captions.", text)
+        self.assertEqual(self.export_count(), 1)
+        self.assertEqual(json.loads(self.project.read_text())['exports'][0].get('accepted_caption_timing'),
+            [dict(sceneId='s1', t=0.2, message='Read this line'), dict(sceneId='s2', t=0, message='Read this line')])
+
+    def test_export_live_caption_refusal(self):
+        self.checked()
+        self.reply['lint']['issues'] = [self.advice()]
+        self.assert_timing_refusal()
+
+    def test_export_live_caption_acceptance(self):
+        self.checked()
+        self.reply['lint']['issues'] = [self.advice()]
+        text = self.export_cmd('--accept-caption-timing')
+        self.assertEqual(self.export_count(), 1)
+        self.assertIn("Caption timing was accepted against Krea's advice for 1 caption.", text)
+        self.assertEqual(json.loads(self.project.read_text())['exports'][0].get('accepted_caption_timing'),
+                         [dict(sceneId='s1', t=0.2, message='Read this line')])
+
+    def test_export_caption_option_blocks(self):
+        self.checked()
+        for kind, severity in [('craft:text-never-shows', 'warn'), ('craft:reading-time', 'error')]:
+            with self.subTest(kind=kind, severity=severity):
+                self.reply['lint']['issues'] = [self.advice(), dict(kind=kind, severity=severity)]
+                self.assertIn('latest lint', self.export_cmd('--accept-caption-timing', good=False))
+                self.assertEqual(self.export_count(), 0)
+                self.run_cmd('check')
+                self.reply['lint']['issues'] = []
+                self.assertIn('Run check', self.export_cmd('--accept-caption-timing', good=False))
+                self.assertEqual(self.export_count(), 0)
+                self.run_cmd('check')
+        self.reply['contact']['errors'] = {'s1_clip': {'message': 'cannot draw'}}
+        self.reply['lint']['issues'] = [self.advice()]
+        self.run_cmd('check')
+        self.assertIn('Run check', self.export_cmd('--accept-caption-timing', good=False))
+        self.assertEqual(self.export_count(), 0)
+
+    def test_export_caption_option_without_advice(self):
+        self.checked()
+        text = self.export_cmd('--accept-caption-timing')
+        self.assertNotIn('timing was accepted', text)
+        self.assertNotIn('accepted_caption_timing', json.loads(self.project.read_text())['exports'][0])
+        self.assertEqual(self.export_count(), 1)
 
     def test_unknown_export(self):
         self.checked()
@@ -469,6 +540,38 @@ subprocess.run=recording
             '-of', 'json', path], timeout=30))
         self.assertEqual([s['codec_type'] for s in info['streams']], ['video'])
         self.assertIsNone(json.loads(path.with_suffix('.measures.json').read_text())['true_peak_db'])
+
+    def advice(self, scene='s1', t=0.2):
+        return dict(kind='craft:reading-time', severity='warn', sceneId=scene, t=t,
+                    message='Read\nthis line', other='not advice data')
+
+    def test_check_caption_advice(self):
+        self.project_fixture()
+        self.reply['lint']['issues'] = [self.advice(), self.advice('s2', 0),
+                                        dict(severity='info', message='informational')]
+        text = self.run_cmd('check')
+        checked = json.loads(self.project.read_text())['checked']
+        self.assertTrue(checked['clean'])
+        self.assertIs(checked.get('blocking'), False)
+        self.assertEqual(checked.get('caption_timing_advice'), [
+            dict(sceneId='s1', t=0.2, message='Read this line'),
+            dict(sceneId='s2', t=0, message='Read this line')])
+        for issue in self.reply['lint']['issues']:
+            self.assertIn(str(issue), text)
+        closing = text.rstrip().splitlines()[-1]
+        for part in ('2 captions are up for less time than Krea advises for reading',
+                     'usual for captions timed to speech', 'contact sheet', 'decide', '--accept-caption-timing'):
+            self.assertIn(part, closing)
+
+    def test_check_mixed_caption_issues(self):
+        self.project_fixture()
+        self.reply['lint']['issues'] = [self.advice(), dict(kind='craft:text-never-shows', severity='warn')]
+        text = self.run_cmd('check')
+        checked = json.loads(self.project.read_text())['checked']
+        self.assertFalse(checked['clean'])
+        self.assertIs(checked.get('blocking'), True)
+        self.assertEqual(checked.get('caption_timing_advice'), [dict(sceneId='s1', t=0.2, message='Read this line')])
+        self.assertIn('Fix the issues', text)
 
     def test_check(self):
         self.project_fixture()
@@ -724,6 +827,20 @@ subprocess.run=recording
             self.assertEqual([(k['t'], k['v']) for k in before], [(0.8, first), (1.0, at_cut)])
             self.assertEqual([(k['t'], k['v']) for k in after], [(0.0, at_cut), (0.2, last)])
         self.assertEqual(self.calls(), [])
+
+    def test_caption_arrivals(self):
+        self.prepared()
+        self.edit.update(fps=30, video=[dict(card='card.png', seconds=3)] * 2, overlays=[],
+            captions=[dict(start=1.9, end=2.3, text='Late'), dict(start=2.8, end=3.2, text='Across'),
+                      dict(start=0, end=0.5, text='First')])
+        self.run_cmd('build')
+        layers = json.loads(self.doc.read_text())['layers']
+        rows = [(key, layer['in'], layer['out'], layer.get('textAnim'))
+                for key, layer in layers.items() if layer['type'] == 'text']
+        arrival = dict(unit='word', stagger=0.12, duration=0.28, start=0,
+                       **{'from': dict(opacity=0, y=8, blur=8)})
+        self.assertEqual(rows, [('s1_cap1', 1.9, 2.3, arrival), ('s1_cap2', 2.8, 3, arrival),
+                                ('s1_cap3', 0, 0.5, arrival), ('s2_cap2', 0, 0.2, None)])
 
     def test_build(self):
         self.assertIn('upload', self.run_cmd('build', good=False))

@@ -122,7 +122,7 @@ def document(edit):
                                  x=w/2, y=round(h*0.83,9), align='center', maxWidth=w*0.9)
                     cap = layer(f'cap{j}', 'text', props, **window, effects=[dict(type='shadow', x=0, y=3, blur=16, color='rgba(0,0,0,0.6)')])
                     if frame(a) >= first:
-                        cap['textAnim'] = {'unit':'word','stagger':0.12,'duration':0.28,'start':local(a),'from':{'opacity':0,'y':8,'blur':8}}
+                        cap['textAnim'] = {'unit':'word','stagger':0.12,'duration':0.28,'start':0,'from':{'opacity':0,'y':8,'blur':8}}
                 else:
                     img = item['image']; vid = assemble.stream(edit.media[img],'video')
                     iw,ih = vid['width'],vid['height']
@@ -211,6 +211,25 @@ def lint(root, project):
     return data
 
 
+def caption_lint(issues):
+    advice = []
+    blocking = False
+    for issue in issues:
+        if issue.get('kind') == 'craft:reading-time' and issue['severity'] == 'warn':
+            detail = {k: issue.get(k) for k in ('sceneId', 't', 'message')}
+            for k, value in detail.items():
+                if isinstance(value, str):
+                    detail[k] = ''.join(c if c.isprintable() else ' ' for c in value)[:240]
+            advice.append(detail)
+        elif issue['severity'] != 'info':
+            blocking = True
+    return advice, blocking
+
+
+def timing_summary(count):
+    return f"{count} {'caption is' if count == 1 else 'captions are'} up for less time than Krea advises for reading"
+
+
 def require_created_revision(revision, rec):
     created = rec.get('created_revision', 0)  # Only legacy revision zero can still prove its origin.
     if (type(created) is not int or type(revision) is not int or type(rec['revision']) is not int
@@ -238,10 +257,14 @@ def check(edit, root):
     issues, errors = result['issues'],contact['errors']
     for issue in issues: print(f'Lint: {issue}')
     for layer_id, detail in errors.items(): print(f'Drawing error in {layer_id}: {str(detail)[:240]}')
-    clean = not errors and all(issue['severity'] == 'info' for issue in issues)
-    rec.update(checked=dict(revision=revision,clean=clean,sheet=sheet.name,issues=issues,errors=errors))
+    advice, blocking = caption_lint(issues)
+    clean = not errors and not blocking
+    rec.update(checked=dict(revision=revision,clean=clean,sheet=sheet.name,issues=issues,errors=errors,
+                            caption_timing_advice=advice, blocking=blocking))
     save(store,rec)
     print(f'Look at {sheet}. '+('Ask before export.' if clean else 'Fix the issues and run check again.'))
+    if clean and advice:
+        print(f'{timing_summary(len(advice))}; this is usual for captions timed to speech. Look at the contact sheet and decide whether to accept the timing; if accepted, export needs --accept-caption-timing.')
 
 
 def reviewed(edit):
@@ -266,11 +289,18 @@ def balance(root):
     return total
 
 
+def require_timing_acceptance(advice, accepted):
+    if advice and not accepted:
+        raise Stop(f'{timing_summary(len(advice))}. Look at the contact sheet; if the user accepts the timing, run export again with --accept-caption-timing.')
+
+
 def export(edit, root, args):
     store, rec = current_project(edit)
     checked = rec.get('checked',{})
     if checked.get('clean') is not True or checked.get('revision') != rec['revision']:
         raise Stop('Run check and look at a clean sheet for the current revision before exporting.')
+    recorded_advice = checked.get('caption_timing_advice', [])
+    require_timing_acceptance(recorded_advice, args.accept_caption_timing)
     reviewed(edit)
     by = ' '.join(args.by.split())
     words = {w for w in re.findall(r'[^\W_]+', by.casefold()) if any(c.isalpha() for c in w)}
@@ -284,9 +314,15 @@ def export(edit, root, args):
     before = balance(root)
     result = lint(root,rec['project'])
     require_created_revision(result['revision'], rec)
-    if any(i['severity'] != 'info' for i in result['issues']):
+    live_advice, blocking = caption_lint(result['issues'])
+    if blocking:
         raise Stop('The latest lint has a warning or error. Resolve it and run check again.')
+    require_timing_acceptance(live_advice, args.accept_caption_timing)
     row = dict(outcome='unknown', revision=result['revision'], project=rec['project'], at=jobs.now(), size=args.size, by=by, before=before)
+    if live_advice or recorded_advice:
+        row['accepted_caption_timing'] = live_advice
+        count = len(live_advice or recorded_advice)
+        print(f"Caption timing was accepted against Krea's advice for {count} caption{'s' if count != 1 else ''}.")
     exports.append(row)
     save(store,rec)  # Under the exclusive lock: a crash here closes this attempt rather than resending.
     print(f'An export cannot be quoted. Nothing limits its cost except the balance ({before:g} units). The balance before is recorded and compared after. The export is not pinned to this revision; someone editing the project now could change the exported picture.',flush=True)
@@ -390,6 +426,8 @@ def main():
             p.add_argument('--size', required=True, choices=('480p','720p','1080p','4k'))
             p.add_argument('--by', required=True)
             p.add_argument('--another', action='store_true')
+            p.add_argument('--accept-caption-timing', action='store_true',
+                           help="accept Krea's reading-time warnings after the user reviews the contact sheet")
     args = parser.parse_args()
     try:
         edit = FilmEdit(args.file.resolve())

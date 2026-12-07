@@ -85,6 +85,10 @@ Finding: <new F-number, or which F or T it confirms or contradicts>
 
 ## Entries
 
+### Motion / captions timed to speech — 2026-12-07
+
+Krea counts a text arrival's start from the layer's in point, not the start of its scene. Use zero to start the arrival when the caption comes on. Krea advises about 0.6 seconds plus 0.3 seconds per word for reading. In the first film with captions timed to speech, 11 of 13 were on screen for less time than that.
+
 ### Voice reference / one draft — 2026-12-07
 
 A five-second draft with one sheet was quoted at 380.33 units both with and without a reference recording. One draft was made through DSHProxy's command line directly, not through the skill scripts. It included the sheet and a 2.1-second WAV of the character's earlier line. It was charged exactly the quoted amount. The prompt said: `@Audio1 is a recording of her voice: give her speech that voice, its pitch and its accent; do not reuse the words of the recording.` The machine transcript heard the new line, with one extra word before it, not the recording's words. Nobody has listened yet. Whether the voices match is not established; the skill has no measure of a voice.
