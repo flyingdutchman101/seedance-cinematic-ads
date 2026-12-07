@@ -156,7 +156,7 @@ class AudioRef(NamedTuple):
     character: str
 
 
-def voice_files(movie, scene):
+def voice_inputs(movie, scene):
     """Resolve voices in scene reference order, not casting or dialogue order."""
     found = []
     total = Decimal(0)
@@ -169,13 +169,24 @@ def voice_files(movie, scene):
             path, seconds, _ = voice_reference.inspect_voice(movie, actor)
         except (ValueError, OSError) as error:
             raise Stop(f'{ident}: {error}') from None
-        found.append((ident, str(path)))
+        found.append((ident, str(path), seconds))
         total += seconds
     if len(found) > 3:
         raise Stop(f"{scene['id']}: choose at most three voice references.")
     if total > 30:
         raise Stop(f"{scene['id']}: shorten the voice references to 30 seconds in total.")
     return found
+
+
+def voice_files(movie, scene):
+    return [(ident, path) for ident, path, _ in voice_inputs(movie, scene)]
+
+
+def show_voices(movie, voices, settings):
+    label = 'Voice reused from the draft' if 'finish' in settings else 'Voice sent with this take'
+    for ident, path, seconds in voices:
+        name = os.path.relpath(path, movie.root).replace(os.sep, '/')
+        print(f'{label} for {ident}: {name} ({seconds.normalize():f} s).')
 
 
 def require_audio_support(root):
@@ -189,6 +200,19 @@ def reference_urls(movie, scene) -> list[str]:
     return [ref[0] for ref in references_of(movie, scene)]
 
 
+def recorded_url(entry, audio=False):
+    # Use the same WHATWG URL checks as image jobs. Import here because that driver uses this one.
+    from image_job import style_address, Stop as ImageStop
+    url = entry.get('url') if isinstance(entry, dict) else None
+    try:
+        style_address(url)
+        if audio and not all(s.lower().endswith(('.wav', '.mp3')) for s in (url, urllib.parse.urlsplit(url).path)):
+            raise ImageStop('Wrong audio suffix.')
+    except ImageStop:
+        raise Stop('The saved upload address is stale. Run upload again.') from None
+    return url
+
+
 def references_of(movie, scene) -> list[tuple[str, str] | AudioRef]:
     """Image (URL, hash) pairs, then voice (URL, hash, character) triples for the fingerprint."""
     known, urls = uploaded(movie), []
@@ -199,13 +223,13 @@ def references_of(movie, scene) -> list[tuple[str, str] | AudioRef]:
         entry = known.get(digest)
         if not entry:
             raise Stop(f"{os.path.basename(path)} ({label}) is not uploaded, or changed since it was. Run: scene_job.py upload --film ... --scene {scene['id']}")
-        urls.append((entry["url"], digest))
+        urls.append((recorded_url(entry), digest))
     audio_urls = set()
     for ident, path in voice_files(movie, scene):
         digest = sha256_file(path)
         if digest not in known:
             raise Stop(f'{ident}: the voice is not uploaded or changed. Run upload again.')
-        url = known[digest]['url']
+        url = recorded_url(known[digest], audio=True)
         if url in audio_urls:
             raise Stop('Choose a different voice recording for each character. An audio address can be used only once.')
         audio_urls.add(url)
@@ -322,8 +346,13 @@ def cmd_upload(args) -> int:
                 raise Stop(f"The reference {label} of {item['id']} has no file on disk.")
             digest = sha256_file(path)
             if digest in known:
-                print(f"already uploaded: {os.path.basename(path)}")
-                continue
+                try:
+                    recorded_url(known[digest], audio=(label, path) in audio)
+                except Stop:
+                    pass  # Replace the stale entry only after a successful upload.
+                else:
+                    print(f"already uploaded: {os.path.basename(path)}")
+                    continue
             proof = ['--sha256', digest] if (label, path) in audio else []
             answer = bridge(root, ["upload", ROUTE, os.path.abspath(path), *proof])
             if not answer.get("ok"):
@@ -336,7 +365,7 @@ def cmd_upload(args) -> int:
 
 def cmd_quote(args) -> int:
     movie, scene = load(args)
-    voices = voice_files(movie, scene)
+    voices = voice_inputs(movie, scene)
     blocked = gates.first_blocked(movie, "prompts", scene["id"])
     if blocked:
         raise Stop(f"No quote: {blocked}")
@@ -387,6 +416,7 @@ def cmd_quote(args) -> int:
         what += f" (finish of draft take {settings['finish']['from_take']})"
     print(f"{scene['id']} take {number}: {quote['units']} compute units for {scene['seconds']} s at {what}"
           f"{' (estimate)' if quote['estimated'] else ''}; {quote['available_units']} available; affordable: {quote['affordable']}")
+    show_voices(movie, voices, settings)
     print("Nothing was generated or charged. Show this to the user and ask before `approve` and `submit`.")
     return 0
 
@@ -423,6 +453,7 @@ def cmd_approve(args) -> int:
     if closed(folder):
         raise Stop("This take was already sent, or a send of it was started. A new take needs a new quote.")
     quote_time(quote)
+    show_voices(movie, voice_inputs(movie, scene), quote['settings'])
     approval = {"by": args.by.strip(), "at": now(), "take": args.take, "quote_at": quote["at"],
                 "fingerprint": quote["fingerprint"], "units": quote["units"]}
     write_json(os.path.join(folder, "approval.json"), approval)

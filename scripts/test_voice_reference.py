@@ -41,6 +41,22 @@ class VoiceTest(Fixture):
     def cli(self, *args):
         return script('voice_reference.py', *args, '--film', self.film)
 
+    def test_unavailable_transcript_keeps_cut(self):
+        self.transcriber.write_text('import sys; sys.exit(1)', encoding='utf-8')
+        code, out = self.cut()
+        self.assertEqual(code, 0, out)
+        self.assertIn('Nobody checked', out); self.assertIn('must listen', out)
+        with wave.open(str(self.base/'voices/mara_1.wav')) as wav:
+            self.assertEqual(wav.getnframes(), 88200)
+        self.assertIn('"voice"', out)
+
+    def test_empty_transcript_deletes_only_new_cut(self):
+        previous = self.base/'voices/mara_1.wav'; previous.write_bytes(b'preserve this take')
+        self.hear(''); code, out = self.cut()
+        self.assertEqual(code, 1, out); self.assertIn('No words', out)
+        self.assertTrue(previous.exists()); self.assertEqual(previous.read_bytes(), b'preserve this take')
+        self.assertFalse((self.base/'voices/mara_2.wav').exists())
+
     def test_reference_rules(self):
         short = self.media('short.wav', 1)
         long = self.media('long.wav', 31)
@@ -104,6 +120,47 @@ class VoiceTest(Fixture):
         self.hear(''); code,out = self.cli('check'); self.assertEqual(code,1,out); self.assertIn('No words',out)
         self.assertEqual(film.problems(film.Film(self.film))['sheets'],[])
 
+    def test_legacy_sheets_fingerprint(self):
+        # Computed once with git show 6404455:scripts/film.py, on the fixture's sheets.
+        self.assertEqual(film.files_fingerprint(film.Film(self.film), 'sheets'),
+                         '57b1089a768fbd04878b7745119d30b8764b3c8bc8b6e981eec7ccf338779c4f')
+
+    def test_voice_source_required(self):
+        self.raw(lambda m: m['characters'][0].update(voice={'audio': self.voice['audio']}))
+        self.assertIn('voice.from', str(film.problems(film.Film(self.film))['sheets']))
+
+    def test_minimum_and_size_limit(self):
+        from voice_reference import MAX_BYTES
+        self.assertEqual(MAX_BYTES, 15_000_000)
+        self.media('voices/actor.wav', 1.9)
+        self.raw(lambda m: m['characters'][0].update(voice=self.voice))
+        self.assertIn('2 to 30',str(film.problems(film.Film(self.film))['sheets']))
+        code, out = self.cli('check'); self.assertEqual(code,1,out); self.assertIn('2 to 30',out)
+
+    def test_voice_fields_and_absolute_path(self):
+        for entry, message in [(dict(self.voice, gain=2),'only audio and from'), (dict(self.voice, audio=str(self.wav)),'relative to the film folder')]:
+            with self.subTest(message=message):
+                self.raw(lambda m: m['characters'][0].update(voice=entry))
+                self.assertIn(message,str(film.problems(film.Film(self.film))['sheets']))
+
+    def test_cover_art(self):
+        path = self.base/'voices/cover.mp3'
+        subprocess.run(['ffmpeg','-v','error','-i',str(self.wav),'-i',str(self.base/'plates/kitchen.png'),'-map','0:a','-map','1:v','-c:v','copy','-disposition:v','attached_pic',str(path)],check=True,timeout=30)
+        self.raw(lambda m: m['characters'][0].update(voice=dict(self.voice, audio='voices/cover.mp3')))
+        for msg in (str(film.problems(film.Film(self.film))['sheets']),self.cli('check')[1]):
+            self.assertIn('cover art',msg); self.assertIn('remove',msg.lower())
+
+    def test_documented_voice_capability(self):
+        root = Path(__file__).resolve().parents[1]
+        route = (root/'references/route-and-model.md').read_text(encoding='utf-8')
+        paragraph = next(p for p in route.split('\n\n') if p.startswith('**Voice references**'))
+        self.assertIn('src/video/command.js',paragraph)
+        self.assertIn('--reference-audio',paragraph)
+
+    def test_template_omits_voice(self):
+        template = Path(__file__).resolve().parents[1]/'templates/film.json'
+        self.assertNotIn('voice',json.loads(template.read_bytes())['characters'][0])
+
     def test_approval_scope(self):
         self.assertEqual(self.status('--require','prompts')[0],0)
         self.raw(lambda m: m['characters'][0].update(voice=self.voice))
@@ -146,12 +203,30 @@ class VoiceTest(Fixture):
         self.assertEqual(lint_prompt.check_scene(SCENE),[])
         for tags in ('@Audio1','@Audio1 @Audio2 @Audio3'):
             self.assertEqual(lint_prompt.check_scene(SCENE.replace('Quiet kitchen',tags+' Quiet kitchen')),[])
-        for tag in ('@Audio2','@Audio4','@Audio0','@Audiox','@audio1','@Audio01','@Audio1x','@ Audio1','@Video1'):
+        for tag in ('@Audio2','@Audio4','@Audio0','@audio1','@Audio01','@Audio1x','@ Audio1','@Video1'):
             with self.subTest(tag=tag):
                 problems = lint_prompt.check_scene(SCENE.replace('Quiet kitchen',tag+' Quiet kitchen'))
                 self.assertIn('ERROR',[x[0] for x in problems])
                 if tag not in ('@Audio2','@Video1'):
                     self.assertIn('Use only @Audio1, @Audio2 or @Audio3',str(problems))
+
+    def test_audio_tag_scope(self):
+        import lint_prompt
+        for phrase in ('@audiovisual brand','@Audiox'):
+            self.assertEqual(lint_prompt.check_scene(SCENE.replace('Quiet kitchen',phrase+' Quiet kitchen')),[])
+        for tag in ('@ Audio 1','@AUDIO1'):
+            self.assertIn('Use only @Audio1',str(lint_prompt.check_scene(SCENE.replace('Quiet kitchen',tag+' Quiet kitchen'))))
+        self.assertIn(('ERROR','reference-kind','only reference images can be sent; remove video and audio references'),lint_prompt.check_scene(SCENE.replace('Quiet kitchen','@Video1 Quiet kitchen')))
+
+    def test_thirty_seconds_in_total(self):
+        self.scene(2,15); self.ok('upload'); self.ok('quote'); self.assertEqual(len(self.calls('quote')),1)
+
+    def test_voice_disclosure(self):
+        self.scene(2); self.media('voices/guest.wav',2.5,770); self.save(); self.ok('upload')
+        for args in [('quote',),('approve','--take','1','--by','owner agreed')]:
+            code, out = self.job(*args); self.assertEqual(code,0,out)
+            self.assertIn('voices/guest.wav (2.5 s)',out); self.assertIn('voices/mara.wav (3 s)',out)
+            self.assertLess(out.index('voices/guest.wav'),out.index('voices/mara.wav'))
 
     def test_audio_commands(self):
         body = self.scene(2); self.ok('upload'); self.ok('upload')
@@ -207,13 +282,31 @@ class VoiceTest(Fixture):
         quote=json.loads(Path(self.take(1,'quote.json')).read_text()); self.assertEqual(quote['references'],urls)
         self.assertEqual(quote['fingerprint'],hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest())
 
+    def test_cached_addresses(self):
+        self.scene(); self.ok('upload')
+        cache = self.base/'runs/uploads.json'; original = json.loads(cache.read_text())
+        for name, bad in [('voices/mara.wav', 'http://evil.invalid/x.txt'),
+                          ('voices/mara.wav', 'https://app-uploads.krea.ai/test/x.txt'),
+                          ('voices/mara.wav', 'https://app-uploads.krea.ai/test/x.wav?q=1'),
+                          ('voices/mara.wav', 'https://app-uploads.krea.ai/test/x.txt?q=.mp3'),
+                          ('sheets/mara_2.4x1.png', 'http://app-uploads.krea.ai/test/a.png'),
+                          ('sheets/mara_2.4x1.png', 'https://user@app-uploads.krea.ai/a.png'),
+                          ('sheets/mara_2.4x1.png', 'https://app-uploads.krea.ai:444/a.png'),
+                          ('sheets/mara_2.4x1.png', 'https://app-uploads.krea.ai/a.png#part'),
+                          ('sheets/mara_2.4x1.png', 'https://notkrea.ai/a.png')]:
+            with self.subTest(bad=bad):
+                entries = json.loads(json.dumps(original)); digest = hashlib.sha256((self.base/name).read_bytes()).hexdigest()
+                entries[digest]['url'] = bad; self.write(cache,json.dumps(entries))
+                self.refused('quote','upload again'); self.assertEqual(self.calls('quote'),[])
+        self.ok('upload'); self.ok('quote'); self.assertEqual(len(self.calls('quote')),1)
+
     def test_quote_binding(self):
         self.scene(); self.ok('upload'); self.ok('quote')
         self.media('voices/mara.wav',3,720); self.save(); self.ok('upload')
         self.assertEqual(len(self.calls('upload')),4)
         code,out=self.job('approve','--take','1','--by','yes'); self.assertEqual(code,1,out); self.assertIn('changed',out)
         self.ok('quote'); cache = self.base/'runs/uploads.json'; known=json.loads(cache.read_text())
-        digest=hashlib.sha256((self.base/'voices/mara.wav').read_bytes()).hexdigest(); known[digest]['url'] += '-new'; self.write(cache,json.dumps(known))
+        digest=hashlib.sha256((self.base/'voices/mara.wav').read_bytes()).hexdigest(); known[digest]['url'] = known[digest]['url'].replace('/test/', '/new/'); self.write(cache,json.dumps(known))
         self.assertEqual(self.job('approve','--take','1','--by','yes')[0],1)
         self.ok('quote'); del self.manifest['characters'][0]['voice']; self.save()
         self.assertEqual(self.job('approve','--take','1','--by','yes')[0],1)

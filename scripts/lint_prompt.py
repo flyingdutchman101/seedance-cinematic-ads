@@ -246,8 +246,8 @@ def check_scene(text: str, look: str | None = None, references: int | None = Non
         if not re.search(r"\bignore\b|does not control|do not use", line, re.I):
             add("WARN", "reference-scope", f"@Image{number} says what to take but not what to ignore or what it does not control")
     if re.search(r"@\s*video\s*\d", body, re.I):
-        add("ERROR", "reference-kind", "remove video references; this route cannot send them")
-    audio = re.findall(r'@\s*audio\w*', body, re.I)
+        add("ERROR", "reference-kind", "only reference images can be sent; remove video and audio references")
+    audio = re.findall(r'@\s*audio\s*\d\w*', body, re.I)
     if any(not re.fullmatch(r'@Audio[1-3]', tag) for tag in audio):
         add('ERROR', 'audio-tag', 'Use only @Audio1, @Audio2 or @Audio3. Say whose voice each is.')
     elif audio and set(audio) != {f'@Audio{n}' for n in range(1, len(set(audio))+1)}:

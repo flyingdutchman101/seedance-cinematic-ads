@@ -15,7 +15,13 @@ class Invalid(ValueError):
     """An explanation the user can act on."""
 
 
+class Unavailable(Invalid):
+    """The transcriber gave no result, not a result containing no words."""
+
+
 def contained(movie, name):
+    if isinstance(name, str) and Path(name).is_absolute():
+        raise Invalid('The path must be relative to the film folder. Use the recording’s path within it.')
     path = movie.file(name)
     if not path or not Path(path).resolve().is_relative_to(Path(movie.root).resolve()):
         raise Invalid('Choose a path inside the film folder.')
@@ -26,13 +32,16 @@ def probe(path):
     if not path.is_file():
         raise Invalid('The file is missing. Choose an existing file in the film folder.')
     try:
-        raw = subprocess.run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_type','-of','json',str(path)],
+        raw = subprocess.run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_type:stream_disposition=attached_pic','-of','json',str(path)],
                              capture_output=True, check=True, timeout=60)
         facts = json.loads(raw.stdout)
         seconds = Decimal(facts['format']['duration'])
         if not seconds.is_finite():
             raise ValueError
-        return seconds, {s['codec_type'] for s in facts['streams']}
+        streams = {s['codec_type'] for s in facts['streams']}
+        if any(s.get('disposition', {}).get('attached_pic') for s in facts['streams']):
+            streams.add('cover art')
+        return seconds, streams
     except (OSError, ValueError, KeyError, InvalidOperation, subprocess.SubprocessError):
         raise Invalid('The file could not be measured. Check ffprobe and choose readable media.') from None
 
@@ -41,10 +50,14 @@ def inspect_voice(movie, character):
     voice = character['voice']
     if not isinstance(voice, dict) or not isinstance(voice.get('from'), str) or not voice['from'].strip():
         raise Invalid('Set voice.audio to the recording and describe its source in voice.from.')
+    if set(voice) - {'audio', 'from'}:
+        raise Invalid('Use only audio and from in a voice entry. Remove the other fields.')
     path = contained(movie, voice.get('audio'))
     if path.suffix.lower() not in ('.wav', '.mp3'):
         raise Invalid('Use wav or mp3 for the voice reference.')
     duration, streams = probe(path)
+    if 'cover art' in streams:
+        raise Invalid('The recording holds a picture (cover art). Remove the picture and check again.')
     if 'audio' not in streams or 'video' in streams:
         raise Invalid('Choose a recording with an audio stream and no video stream.')
     if not 2 <= duration <= 30:
@@ -58,7 +71,7 @@ def inspect_voice(movie, character):
 def words(path):
     heard = review_clip.transcript(str(path), False, True)
     if not heard['ok']:
-        raise Invalid(f"The transcript is unavailable ({heard['reason']}). Check the local transcriber and try again.")
+        raise Unavailable(f"The transcript is unavailable ({heard['reason']}). Check the local transcriber and try again.")
     text = ' '.join(s['text'] for s in heard['segments'])
     if not review_clip.spoken_tokens(text):
         raise Invalid('No words were heard. Choose a stretch with clear speech.')
@@ -96,11 +109,17 @@ def cut_voice(movie, args):
     try:
         with handle, wave.open(handle,'wb') as wav:
             wav.setparams((1,2,44100,0,'NONE','not compressed')); wav.writeframes(raw)
-        text = words(target)
     except BaseException:
+        target.unlink()  # Discard an incomplete WAV, not an unchecked recording.
+        raise
+    try:
+        evidence = f'Heard: {words(target)}.'
+    except Unavailable:
+        evidence = 'No transcript was available. Nobody checked this cut for words; the user must listen to it.'
+    except Invalid:
         target.unlink(); raise
     voice = {'audio': 'voices/'+target.name, 'from': f'{args.clip}, {start} to {end} seconds'}
-    print(f'Heard: {text}. Play {voice["audio"]} to the user and ask whether this is the character\'s voice.')
+    print(f'{evidence} Play {voice["audio"]} to the user and ask whether this is the character\'s voice.')
     print('If they agree, add this field to the character, then ask for sheets approval again:')
     print(json.dumps({'voice':voice}, ensure_ascii=False)[1:-1])
 

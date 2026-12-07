@@ -28,7 +28,7 @@ Read once per session. Each statement is marked with where it comes from:
 
 The script now states the draft's length, so the quote covers the whole take. The new command gave two real quotes: 2,106 units for 5 s at 1080p and 4,060.8 for 6 s at 4K (676.8 a second). Asking for a quote did not change the balance. No finish has been charged through the new command, and no 4K finish has been charged here.
 
-**Voice references** [observed, 2026-12-07]. Use the script with a DSHProxy whose help lists `--reference-audio`. It sends each voice by its uploaded URL after the reference images. In one five-second draft quote with one image, adding one voice left the price at 380.33 units. Always quote. A finish reuses the draft's audio and sends no audio option.
+**Voice references** [observed, 2026-12-07]. The script checks DSHProxy's command source (`src/video/command.js`) for `--reference-audio`; it does not run help. It sends each voice by its uploaded URL after the reference images. In one five-second draft quote with one image, adding one voice left the price at 380.33 units. Always quote. A finish reuses the draft's audio and sends no audio option.
 
 **Not reachable through this route:** reference videos, start and end frames, or a new take at 4K. To finish a draft, use a DSHProxy whose `video` command takes `--finish` with `--duration`: `main` from 2026-12-07 on ([pull request 32](https://github.com/flyingdutchman101/dshproxy/pull/32)). In builds with this change, the Harness tools `video_finish_quote` and `video_finish` take the draft's length as `draft_seconds`. Do not use them for a film: only the script checks that the draft is reviewed, under seven days old and made from the scene as it is now, and only the script keeps the take record.
 
