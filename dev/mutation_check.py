@@ -23,7 +23,26 @@ FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "r
 PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}'
 CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
 R, A = "review_clip.py", "assemble.py"
+I = 'image_job.py'
 M = [
+ ("I01 skip image gates", I, 'if blocked:', 'if False:'),
+ ("I02 ignore missing identifying detail", I, 'if detail.strip() and detail not in body:', 'if False:'),
+ ("I03 accept overlong prompt", I, 'if len(raw) > 16000:', 'if False:'),
+ ("I04 allow a populated plate", I, "elif not re.search(r'\\bno people\\b', body, re.I):", 'elif False:'),
+ ("I05 substitute the same seed", I, '1000 + number if seed is None', '1001 if seed is None'),
+ ("I06 accept an out of range seed", I, 'not 0 <= seed <= 2147483647', 'False'),
+ ("I07 omit upload digest", I, ", '--sha256', digest]", ']'),
+ ("I08 forget style strength", I, "'--strength', str(style['strength'])", "'--strength', '1'"),
+ ("I09 leave former approval on requote", I, "(folder/'approval.json').unlink(missing_ok=True)", 'pass'),
+ ("I10 ignore edited quote payload", I, " or fingerprint(q['request']) != q['fingerprint']", ''),
+ ("I11 accept a different approved amount", I, " or approval.get('units') != q['units']", ''),
+ ("I12 treat unknown send as not sent", I, "reply.get('code') in jobs.NOT_SENT", 'True'),
+ ("I13 triple the spending cap", I, "cap = jobs.cap_of(q['units'])", "cap = jobs.cap_of(3*q['units'])"),
+ ("I14 ignore unaffordable quote", I, " or q['affordable'] is not True", ''),
+ ("I15 permit cleartext image download", I, "urllib.parse.urlsplit(url).scheme != 'https' or ", ''),
+ ("I16 omit measured size warning", I, 'if size != subject.size:', 'if False:'),
+ ("I17 allow rewritten style addresses", I, 'u.href === text && ', ''),
+ ("I18 send without image command support", I, "if 'video image quote seedream-5.5 krea' not in", "if False and 'video image quote seedream-5.5 krea' not in"),
  ("A01 accept a source outside the film", A, 'if not p.is_relative_to(root):', 'if False:'),
  ("A02 allow output outside post", A, " or not self.output.is_relative_to(self.root/'post')", ''),
  ("A03 allow non-MP4 output", A, "self.output.suffix.lower() != '.mp4' or ", ''),
@@ -287,7 +306,7 @@ def main() -> int:
             copies.put(copy)
         first = copies.get()
         def suite(file):
-            return 'test_assemble.py' if file == A else 'test_scene_pipeline.py'
+            return {A: 'test_assemble.py', I: 'test_image_job.py'}.get(file, 'test_scene_pipeline.py')
 
         for tests in sorted({suite(file) for _, file, _, _ in chosen}):
             passed, failing = run_tests(first, suite=tests)

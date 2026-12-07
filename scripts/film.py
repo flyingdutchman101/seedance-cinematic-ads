@@ -271,6 +271,13 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             out["creative"].append(f'{who}: the character has no "role"')
     for loc in listed("locations"):
         where = loc.get("id", "?")
+        if 'plate_style' in loc:
+            style = loc['plate_style']
+            strength = style.get('strength') if isinstance(style, dict) else None
+            if (not isinstance(style, dict) or set(style) != {'image', 'strength'} or
+                    not film.exists(style.get('image')) or type(strength) not in (int, float) or
+                    not 0.3 <= strength <= 1 or round(strength, 2) != strength):
+                out['creative'].append(f'{where}: omit plate_style or give an image in the film folder and a strength from 0.3 to 1.0 (two decimals at most).')
         if len(words_of(loc.get("description"))) < 10:
             out["creative"].append(f'{where}: the location has no "description"')
         if loc.get("light") not in STYLES:

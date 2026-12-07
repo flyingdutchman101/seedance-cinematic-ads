@@ -29,8 +29,8 @@ When the user says what they want, create a film folder and walk the path below 
 ## Hard rules
 
 1. ✋ **No paid step without a quote the user has seen and approved.** One job at a time. Never send a take twice; if an outcome is unknown, stop and ask the user to check their Krea history.
-2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's sheets and plates to their Krea workspace and `quote` sends the prompt to Krea (for a finish, only the draft job id, resolution and length). Both are free; ask before the first of each in a film all the same.
-3. **An approval is the user's, never yours.** Run `film.py approve` or `scene_job.py approve` only after the user said yes in this conversation, to this gate or this quote, and record their words. If they have not answered, the gate stays open.
+2. ✋ **Nothing leaves the machine unasked.** `upload` sends the user's casting photos, style images, sheets or plates to their Krea workspace and `quote` sends the prompt to Krea (for a finish, only the draft job id, resolution and length). Both are free; ask before the first of each in a film all the same.
+3. **An approval is the user's, never yours.** Run `film.py approve`, `image_job.py approve` or `scene_job.py approve` only after the user said yes in this conversation, to this gate or this quote, and record their words. If they have not answered, the gate stays open.
 4. **No stage starts before the gate in front of it passes.** `scripts/film.py status` is the judge, not memory.
 5. **People start from real photos** with rights on file. The film shows a new face that keeps the photos' age, skin, build and hair. No real person's likeness, no public figures.
 6. **Never invent a claim, number, price or testimonial.** Write `[CLAIM — to supply]`. The gates refuse a script or a prompt that still holds one.
@@ -47,10 +47,10 @@ Each stage ends at a gate. A gate passes when its checks pass and the user's app
 |---|---|---|---|
 | 0 | Set up | `python scripts/film.py init <dir> --code X --title "..."` | |
 | 1 | Brief | Record the user's keeper choice in `brief.md` and `film.json`. Fill the brief from the user's request and materials, a source on every line. | `brief` ✋ |
-| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Write `creative.md`, `look.txt` and the manifest. Show it on one page. | `creative` ✋ |
+| 2 | Creative | Define the idea, the scenes and their segments, the people, every spoken line, and the lighting style of each place with its reason (`references/creative-development.md`). Write `creative.md`, `look.txt` and the manifest. Remove the `plate_style` example unless using an earlier image. Show it on one page. | `creative` ✋ |
 | 3 | Casting | Two or three real photos of one person per character, rights noted, a board for the user's pick; write each bible from the photos; name two identifying details (`references/cast-and-sheets.md`). | `casting` ✋ |
-| 4 | Sheets | One three-panel sheet per character, two takes, likeness check, pad to 2.4:1. | `sheets` ✋ |
-| 5 | Plates | One empty 16:9 plate per place, designed as a film set and lit in the approved style (`references/locations-and-plates.md`). | `plates` ✋ |
+| 4 | Sheets | Use `image_job.py --sheet` with the two picked photos. Quote and approve each take separately. Compare likeness, pick and pad to 2.4:1. | `sheets` ✋ |
+| 5 | Plates | Use `image_job.py --plate` for an empty 16:9 set in the approved light. Quote and approve each take separately (`references/locations-and-plates.md`). | `plates` ✋ |
 | 6 | Prompts | One scene file per scene from `templates/scene.txt` (`references/scene-prompts.md`), holding the approved script and cut plan. Lint, then read the warnings. | `prompts` ✋ |
 | 7 | Generate | Per scene: ✋ ask, upload, quote, ✋ ask, approve, submit, collect. Draft first, riskiest scene alone. Review; ask which draft to keep. Quote and approve its finish or a new take as the manifest specifies. | a quote and approval per take |
 | 8 | Review | `review_clip.py` on every take; answer every line of its `review.md`; add an entry to `references/findings.md`. The next take is not sent until this is done. | review complete |
@@ -61,7 +61,7 @@ What the `creative` gate fixes is binding: a prompt whose dialogue or cut times 
 
 ## Commands
 
-Run from this skill's directory. `scene_job.py` needs `--dshproxy <folder>` or `DSHPROXY_ROOT`.
+Run from this skill's directory. `image_job.py` and `scene_job.py` need `--dshproxy <folder>` or `DSHPROXY_ROOT`.
 
 ```text
 python scripts/film.py status <film.json> [--scene ID] [--require GATE]
@@ -77,11 +77,11 @@ python scripts/scene_job.py collect --film <film.json> --scene ID --take N
 python scripts/review_clip.py <clip.mp4> --out <film>/runs/<scene>/take<N> --prompt <scene.txt>
 ```
 
-Both `approve` commands record what the user said; they are not the approval (hard rule 3). `film.py approve` also fingerprints what the gate covers: change it afterwards and the gate reopens. Words typed into `film.json` by hand do not count as an approval.
+The `approve` commands record what the user said; they are not the approval (hard rule 3). `film.py approve` also fingerprints what the gate covers: change it afterwards and the gate reopens. Words typed into `film.json` by hand do not count as an approval.
 
 ## What the scripts cannot do yet
 
-- **Images.** No script generates a sheet or a plate. Make them in Krea (Seedream 5.5) with the prompts in the stage files, save them into the film folder, and let the gate check them.
+- **Choosing stills.** The script generates stills, but cannot judge likeness or lighting. Inspect the results. Without the DSHProxy image command, follow the manual Krea steps in the stage guide.
 - **Finishing a draft.** Use the script for both draft and finish. DSHProxy's `video` command must take `--finish` with `--duration`. Without a length, the price check covers five seconds; the script states the draft's length so the quote covers the whole take. In builds with this change, the Harness tools `video_finish_quote` and `video_finish` take `draft_seconds`. Do not use them for a film: they keep no take record and check no gate.
 - **Listening.** With the Harness's local speech model, the review compares a machine transcript with the script. It has no speaker labels and can invent words on a clip without speech. If the words disagree, or the model is unavailable, someone has to listen.
 - **Identity.** A sheet alone did not hold a face across seven drafts (F30). Check it on every take.
@@ -105,4 +105,4 @@ Both `approve` commands record what the user said; they are not the approval (ha
 | `templates/` | The film folder's starting files |
 | `CREDITS.md` | Sources and the attribution this skill must keep |
 
-Check the scripts with `python scripts/test_lint_prompt.py`, `python scripts/test_scene_pipeline.py` and `python scripts/test_assemble.py`.
+Check the scripts with `python scripts/test_lint_prompt.py`, `python scripts/test_scene_pipeline.py`, `python scripts/test_image_job.py` and `python scripts/test_assemble.py`.

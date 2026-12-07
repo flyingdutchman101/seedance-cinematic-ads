@@ -11,8 +11,8 @@ It is written for coding agents that load skills in the `SKILL.md` format. Start
 | 1 | Brief | The user's [keeper mode and resolution](references/first-question.md), asked first for each film; the facts, each with a source; what may be claimed | `brief` |
 | 2 | Creative | Idea, scenes and segments, people, every spoken line, a lighting style per place with its reason | `creative` |
 | 3 | Casting | Real photos with rights, a character bible, two identifying details | `casting` |
-| 4 | Sheets | A three-panel character sheet per person, padded for Seedance | `sheets` |
-| 5 | Plates | An empty 16:9 location plate per place, lit in the approved style | `plates` |
+| 4 | Sheets | Two casting photos to a three-panel sheet with `image_job.py`; compare and pad the pick | `sheets` |
+| 5 | Plates | An approved `image_job.py` take of the empty place; check its lighting | `plates` |
 | 6 | Prompts | One scene prompt per scene, holding the approved script and cut plan | `prompts` |
 | 7 | Generate | Upload, quote, the user's approval, one send, collect | a quote and approval per take |
 | 8 | Review | Measurements, a contact sheet, a checklist answered by looking and listening | review complete |
@@ -27,9 +27,9 @@ The scripts enforce:
 
 - nothing is uploaded, quoted or sent before the gates in front of it pass;
 - a gate passes only with its checks green and the user's approval recorded by `film.py approve`, which fingerprints what was approved (the files, which file belongs to whom, and the decisions written in the manifest): the gate reopens when any of that changes, and words typed into the manifest by hand do not count;
-- a prompt must hold the approved script and cut plan word for word, the film's look block, and each character's identifying details;
+- a scene prompt must hold the approved script and cut plan, the film's look block, and each character's identifying details; a sheet prompt must contain both identifying details, and a plate prompt must say “no people”;
 - a take is sent once, with the quoted amount as its spending cap, and only on an approval bound to that exact prompt, those reference files and those settings;
-- the next take is not sent until the last one is collected and reviewed.
+- the next scene take is not sent until the last scene take is collected and reviewed.
 
 The scripts cannot judge whether a face matches its sheet, whether the light is right, or what was said. Those are review steps, and a take is not kept until they are answered. The scripts also cannot know whether a person really approved; the skill's rules forbid the agent from recording an approval the user did not give.
 
@@ -38,7 +38,7 @@ The scripts cannot judge whether a face matches its sheet, whether the light is 
 - Python 3.10 or newer, `ffmpeg` and `ffprobe` on the path, and Node.js 22 or newer.
 - Optional for offline transcripts: the Harness's local speech runtime and cached SenseVoice and Silero models. Nothing is downloaded by the review. If the installation moves, set `SEEDANCE_STT_ADDON` to the native addon and `SEEDANCE_STT_MODELS` to the models folder. Without them, the review still runs and asks someone to listen. Use `--no-transcript` to skip this step.
 - A Krea account, signed in through [DSHProxy](https://github.com/flyingdutchman101/dshproxy). The paid steps call DSHProxy's video command line and need a build with scene jobs (`video upload krea`, `--reference`, `--duration`, `--draft`); see [references/route-and-model.md](references/route-and-model.md) for where that stands. The skill holds no credentials.
-- An image model for character sheets and location plates. No script here generates images; the stage files give the prompts (written for Seedream 5.5 on Krea).
+- For sheets and plates, use a DSHProxy with `video image quote` and `video image submit`. Without those commands, follow the manual Krea steps in the stage guides.
 
 ## Install
 
@@ -54,12 +54,14 @@ Check the scripts with:
 ```text
 python scripts/test_lint_prompt.py
 python scripts/test_scene_pipeline.py
+python scripts/test_image_job.py
 python scripts/test_assemble.py
 ```
 
 ## How much of this is tested
 
-- **The scripts:** 163 tests: 18 prompt checks, 115 pipeline checks and 30 local assembly checks. The mutation check (`python dev/mutation_check.py`) lists 215 changes to guards, including 38 scoped assembly changes. Of the 177 earlier changes, the last full run covered 176; a separate test caught the one that omits the draft's length.
+- **The scripts:** 186 tests: 18 prompt checks, 115 scene pipeline checks, 23 image job checks and 30 local assembly checks. The mutation check (`python dev/mutation_check.py`) lists 233 changes to guards, including 18 scoped image changes and 38 scoped assembly changes. Of the 177 earlier changes, the last full run covered 176; a separate test caught the one that omits the draft's length.
+- **Image jobs:** The script was tested with a stand-in for DSHProxy, not a live account. A separate live reading on 2026-12-07 for one 1920 x 1080 plate without a style image was 14.81 units quoted and 14.815 charged. Always quote.
 - **Local assembly:** Seven real five-second generated clips were joined with captions. Picture and captions were inspected on a contact sheet, and loudness and true peak were measured. An independent review found faults, including a rejected take getting through to a final. After those fixes, a real final still exceeded the peak target. The assembler now enforces a hard −1.5 dB true-peak limit on the encoded sound; loudness is best effort. A new draft of the same seven clips measured −15.3 LUFS and −1.7 dBTP. Its `loudness_limited_by_peak` flag was true: protecting the peak left the film more than 1 LU below target. Other checks use synthetic media. The fixes were tested, not independently reviewed again.
 - **Finish pricing:** Without a length, the price check covers five seconds. At 1080p the earlier script was charged 2,106 units for 5 s and the Harness tool was charged 2,527.20 for 6 s (421.2 per second). The script now uses a DSHProxy whose `video` command takes `--finish` with `--duration`, so the quote covers the picked draft's length. The new command gave two real quotes: 2,106 for 5 s at 1080p and 4,060.8 for 6 s at 4K (676.8 per second). No finish has been charged through the new command.
 - **Independent review:** The first independent review covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. A fourth review found that a hand-edited draft record could send a finish; the script now rejects that record, and tests cover the rejection. A re-check confirmed that fix and found smaller faults; the fixes for those were checked by the tests and the mutation run, not by another review.
@@ -80,7 +82,7 @@ SKILL.md        the entry point: rules, the path, the commands
 references/first-question.md  the keeper options to offer before writing the brief
 references/     one file per stage, the lighting styles, the findings log
 templates/      the film's starting files, including a complete example edit.json
-scripts/        the linter, gates, job driver, clip review, local assembler and tests
+scripts/        the linter, gates, image and scene job drivers, clip review, assembler and tests
 research/       cinematography award winners 2006 to 2025 and their lighting
 dev/            the mutation check
 ```

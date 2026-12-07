@@ -28,6 +28,22 @@ An empty <place>, photographed as a location reference. <The room, object by obj
 
 Make two takes, pick one, and keep the other as an alternate. To keep a room across versions, attach the earlier plate as a style image at 0.5 to 0.7.
 
+Write the filled prompt to `prompts/plates/<id>.txt` in the film folder. Include the words “no people”. The `creative` gate must pass. Omit `plate_style` from the location for a text-only plate (remove the template example). To use an earlier plate, set `"plate_style": {"image": "plates/earlier.png", "strength": 0.6}`. Use a film-relative file and 0.3 to 1.0, at most two decimals.
+
+From the skill folder, set `DSHPROXY_ROOT` to the DSHProxy checkout. Ask before uploading a style image and before sending the prompt for a quote. Run the first two commands. Show the user the prompt, any style image, size, take number, quoted units and balance. Wait for their yes to that charge before the remaining commands. Replace `N` with the quoted take number.
+
+```text
+python scripts/image_job.py upload --film <film.json> --plate <id>
+python scripts/image_job.py quote --film <film.json> --plate <id>
+python scripts/image_job.py approve --film <film.json> --plate <id> --take N --by "<who, when, their words>"
+python scripts/image_job.py submit --film <film.json> --plate <id> --take N
+python scripts/image_job.py collect --film <film.json> --plate <id> --take N
+```
+
+Collect again if still running. If the send is uncertain, check Krea history with the user; never resend it. Inspect `plates/<id>_take<N>.png` before quoting another take. The default seed changes with each take. For a deliberate seed, use `quote --seed N`.
+
+Without DSHProxy's image command, use Seedream 5.5 in the Krea web app. Paste the same prompt, choose 1920 x 1080 and a distinct seed per take. Ask before attaching the optional style image, use the chosen strength, and show the price before asking to generate. Save under a new name and review at the same gate.
+
 ## 2a. Design the place as a film set
 
 Light is half of a film look; the other half is what the light falls on. Because the model copies the plate (F19), the plate is the set: design it before it is generated. None of the points below has been generated and compared yet; they are standard production design, written as things a plate prompt can state.

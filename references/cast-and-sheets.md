@@ -41,6 +41,22 @@ THE PERSON: <the bible's build, hair, face and skin lines, then "Wardrobe:" and 
 
 Why this layout: the face panel is three-quarter because that is how the person is filmed; the body panels have no head so the model takes identity from one place only; the flat grey and flat light are there to be ignored, and every scene prompt says so.
 
+Write the three parts to `prompts/sheets/<id>.txt` in the film folder. Include both identifying details word for word. Put the two picked photos first in `photos`; the script uses those two, in order. The `casting` gate must pass.
+
+From the skill folder, set `DSHPROXY_ROOT` to the DSHProxy checkout. Ask before uploading the photos or sending the prompt for a quote. Run the first two commands, show the user the photos, prompt, size, take number, price and available balance, then wait. Run the remaining commands only after their yes to this charge. Use the take number the quote printed for `N`.
+
+```text
+python scripts/image_job.py upload --film <film.json> --sheet <id>
+python scripts/image_job.py quote --film <film.json> --sheet <id>
+python scripts/image_job.py approve --film <film.json> --sheet <id> --take N --by "<who, when, their words>"
+python scripts/image_job.py submit --film <film.json> --sheet <id> --take N
+python scripts/image_job.py collect --film <film.json> --sheet <id> --take N
+```
+
+If still running, collect again. Never repeat an unknown send; check Krea history with the user. The collected sheet is `sheets/<id>_take<N>.png`. Compare one take before quoting the next; each gets a different default seed and needs a fresh approval. Use the picked take's actual filename below and set `sheet` and `sheet_padded` in the manifest.
+
+Without DSHProxy's image command, use Seedream 5.5 in the Krea web app. Ask before uploading the two photos, apply the same strengths, paste the file's prompt, set the size and a different seed per take. Show the price and wait for approval before generating. Save each take under a new name. The same checks and gate apply.
+
 ## 4. Check, pick, pad
 
 1. **Two takes per character.** Pick one.

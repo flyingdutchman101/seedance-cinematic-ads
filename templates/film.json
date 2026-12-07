@@ -27,6 +27,7 @@
    "id": "",
    "description": "",
    "light": "",
+   "plate_style": {"image": "plates/<optional-style-image>.png", "strength": 0.6},
    "plate": "plates/<id>.png",
    "plate_matches_light": false,
    "light_exception": ""
