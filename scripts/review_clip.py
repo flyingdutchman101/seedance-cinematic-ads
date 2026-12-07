@@ -20,6 +20,7 @@ until someone reviews the picture and sound.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -37,6 +38,14 @@ CUT_TOLERANCE = 0.35        # seconds between a written cut and a detected one b
 FROZEN = 0.15               # mean frame difference under which a second looks like a still frame
 LOUD = -28.0                # dB, above which a quarter second counts as a sound event
 CELLS = ["top left", "top centre", "top right", "middle left", "centre", "middle right", "bottom left", "bottom centre", "bottom right"]
+
+
+def clip_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def run(command: list[str], binary: bool = False):
@@ -399,7 +408,7 @@ def main(argv: list[str]) -> int:
 
     heard = transcript(args.clip, args.no_transcript, audio is not None)
     heard_lines = compare_speech(heard, text if args.prompt else None, flags)
-    measures = {"transcript": heard, "clip": os.path.basename(args.clip), "facts": facts, "asked": {"seconds": asked_seconds, "cuts": asked_cuts},
+    measures = {"sha256": clip_sha256(args.clip), "transcript": heard, "clip": os.path.basename(args.clip), "facts": facts, "asked": {"seconds": asked_seconds, "cuts": asked_cuts},
                 "cuts": found_cuts, "motion_per_second": moving, "picture": look, "sound": audio, "brightness": grids, "flags": flags}
     with open(os.path.join(args.out, "measures.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(measures, handle, indent=1)

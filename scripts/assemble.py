@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 from fractions import Fraction
 
 from film import Film, objects, take_state
+from review_clip import clip_sha256
 
 
 class Stop(ValueError):
@@ -94,10 +96,12 @@ class Edit:
         self.media = {}
         self.length = 0
         fields(d,'width height fps video audio output','overlays captions','edit')
-        for key in ('width','height'):
-            if number(d,key,'edit',integer=True,minimum=2) % 2:
-                raise Stop(f'Choose an even {key} for H.264.')
-        number(d,'fps','edit',minimum=1)
+        for key,upper in [('width',7680),('height',4320)]:
+            value = number(d,key,'edit',integer=True)
+            if not 16 <= value <= upper or value % 2:
+                raise Stop(f'Choose an even {key} from 16 to {upper}.')
+        if not 1 <= number(d,'fps','edit') <= 120: raise Stop('Choose an fps from 1 to 120.')
+        if isinstance(d['video'],list) and len(d['video']) > 500: raise Stop('video: use at most 500 segments.')
         self.output = inside(self.root, d['output'], 'output')
         if self.output.suffix.lower() != '.mp4' or not self.output.is_relative_to(self.root/'post'):
             raise Stop('output: choose an .mp4 filename under post/.')
@@ -119,6 +123,7 @@ class Edit:
             if b-a < 0.2-1e-9: raise Stop(f'{label}: keep at least 0.2 s.')
             start = self.length
             self.length = round(start + b-a, 9)
+            if self.length > 3600: raise Stop('video: keep the film within 3600 seconds.')
             self.rows.append({'source':name,'in':a,'out':b,'start':start,'end':self.length})
         for kind in ('overlays','captions'):
             for item,label in entries(d,kind,'edit'):
@@ -138,6 +143,10 @@ class Edit:
                     text = item['text']
                     if not isinstance(text,str) or not text.strip() or not text.isprintable():
                         raise Stop(f'{label}: write one nonempty line of text.')
+                    if any(ord(c) > 0xffff for c in text):
+                        raise Stop(f'{label}: the usual fonts cannot draw characters outside the Basic Multilingual Plane.')
+                    limit = int(d['width']*0.9/(0.55*caption_size(d['height'])))
+                    if len(text) > limit: raise Stop(f'{label}: shorten {text!r}; {limit} characters fit.')
                 self.notes.append(f"{kind} {item.get('image',item.get('text'))}: {item['start']:g} to {item['end']:g}")
         audio = d['audio']
         fields(audio,'clips','music extra loudness','audio')
@@ -155,11 +164,16 @@ class Edit:
                 end = self.length if music else at+float(info['format']['duration'])
                 window(at,end,self.length,label)
                 self.notes.append(f"{kind} {item['file']}: {at:g} to {end:g}")
+                windows = []
                 for win,scope in entries(item,'loud',label):
                     fields(win,'from to gain','',scope)
                     number(win,'gain',scope,minimum=0)
                     window(number(win,'from',scope),number(win,'to',scope),self.length,scope)
+                    windows.append((win['from'],win['to']))
                     self.notes.append(f"Louder: {win['from']:g} to {win['to']:g}")
+                windows.sort()
+                if any(a[1] > b[0] for a,b in zip(windows,windows[1:])):
+                    raise Stop(f'{label}: loud windows must not overlap.')
 
     def source(self,name,label):
         path = inside(self.root,name,label)
@@ -184,7 +198,7 @@ class Edit:
         print(line + '.')
 
 
-def reviewed(film,scene):
+def usable_takes(film,scene):
     root = Path(film.root)
     for number,folder in reversed(film.takes(scene)):
         folder = Path(folder)
@@ -197,6 +211,7 @@ def reviewed(film,scene):
         state = take_state(str(folder))
         if not state.startswith('completed, clip saved, reviewed: '): continue
         verdict = state.partition('reviewed: ')[2]
+        if verdict.casefold().startswith(('reject','redo')): continue
         clip = record['clip']
         if inside(root,clip,scene).is_file(): yield number,folder,clip,verdict
 
@@ -207,7 +222,7 @@ def propose(manifest):
     video = []
     for scene in objects(film.data,'scenes'):
         sid = scene['id']
-        choice = next((t for t in reviewed(film,sid) if not t[3].lower().startswith(('reject','redo'))),None)
+        choice = next(usable_takes(film,sid),None)
         if not choice:
             print(f'{sid}: missing. Collect and review a usable take.')
             continue
@@ -218,11 +233,14 @@ def propose(manifest):
         try:
             transcript = (load(measures).get('transcript') or {}) if measures.exists() else {}
             times = [word['t'] for seg in transcript.get('segments',[]) for word in seg['words']] if transcript.get('ok') else []
+            end = transcript['segments'][-1]['end'] if times else 0
+            if type(end) not in (int,float) or not math.isfinite(end) or (times and end < max(times)):
+                raise ValueError('invalid transcript end')
             if any(type(t) not in (int,float) or not math.isfinite(t) or not 0 <= t <= duration for t in times):
                 raise ValueError('word time outside clip')
         except (AttributeError,TypeError,KeyError,ValueError) as exc:
             raise Stop(f'{sid}/take{n}: check the word timings in measures.json.') from exc
-        a,b = (max(0,min(times)-0.3),min(duration,max(times)+0.4)) if times else (0,duration)
+        a,b = (max(0,min(times)-0.3),min(duration,end+0.4)) if times else (0,duration)
         video.append({'clip':clip,'in':round(a,9),'out':round(b,9)})
         print(f'{sid}: take{n}, {verdict}; {"timed words" if times else "no timed words; whole clip"}, {a:g} to {b:g}.')
     data = {'width':1920,'height':1080,'fps':24,'video':video,'audio':{'clips':1},'output':'post/film_v1.mp4'}
@@ -269,9 +287,11 @@ def mix_sound(edit,tmp):
         j = g.input(music['file'],'-stream_loop','-1')
         gain = str(music['gain'])
         for win in music.get('loud',[]):
-            gain = f"if(gte(t,{win['from']})*lt(t,{win['to']}),{win['gain']},{gain})"
+            ramp = min(0.05,(win['to']-win['from'])/2)
+            weight = f"clip(min(t-{win['from']},{win['to']}-t)/{ramp},0,1)"
+            gain += f"+({win['gain']}-{music['gain']})*{weight}"
         label = f'[bed{j}]'
-        g.filters.append(f"[{j}:a:0]asetpts=PTS-STARTPTS,atrim=duration={edit.length},volume='{gain}':eval=frame{label}")
+        g.filters.append(f"[{j}:a:0]asetpts=PTS-STARTPTS,atrim=duration={edit.length},aresample=48000,asetnsamples=n=48:p=0,volume='{gain}':eval=frame{label}")
         stems.append(label)
     for extra in audio.get('extra',[]):
         j = g.input(extra['file'])
@@ -285,11 +305,18 @@ def mix_sound(edit,tmp):
     g.run('-map','[mix]','-c:a','pcm_f32le','mix.wav')
 
 
+def caption_size(height):
+    return round(height * 0.055)
+
+
 def caption_font():
     override = os.getenv('SEEDANCE_FONT')
     base = Path(Path.home().anchor)
     if override is not None:
         candidates = [Path(override)]
+    elif 'SEEDANCE_FONT_DIR' in os.environ:
+        folder = Path(os.environ['SEEDANCE_FONT_DIR'])
+        candidates = [folder/f for f in ('arial.ttf','DejaVuSans.ttf','LiberationSans-Regular.ttf','segoeui.ttf')]
     else:
         candidates = [Path(os.environ[k])/'Fonts'/f for k in ('WINDIR','SystemRoot') if k in os.environ
                       for f in ('arial.ttf','segoeui.ttf')]
@@ -310,8 +337,9 @@ def picture(edit,tmp,draft):
         frames = round(r['end']*fps)-round(r['start']*fps)
         if frames < 1: raise Stop(f'video[{i}]: raise fps so each segment has a frame.')
         g.filters.append(f"[{j}:v:0]trim=start={r['in']}:end={r['out']},setpts=PTS-STARTPTS,"
-                         f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,'
-                         f'setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration={frames/fps+1},fps={fps},trim=end_frame={frames},setpts=PTS-STARTPTS[v{i}]')
+                         f"scale=w='min({w},max(2,round({h}*dar/2)*2))':h='min({h},max(2,round({w}/dar/2)*2))',"
+                         f'setsar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,'
+                         f'format=yuv420p,tpad=stop_mode=clone:stop_duration={frames/fps+1},fps={fps},trim=end_frame={frames},setpts=PTS-STARTPTS[v{i}]')
     g.filters.append(''.join(f'[v{i}]' for i in range(len(edit.rows)))+f'concat=n={len(edit.rows)}:v=1:a=0[cut]')
     last = '[cut]'
     for i,ov in enumerate(edit.data.get('overlays',[])):
@@ -327,7 +355,7 @@ def picture(edit,tmp,draft):
     if captions: shutil.copyfile(caption_font(),tmp/'font.ttf')
     for i,cap in enumerate(captions):
         (tmp/f'text{i}.txt').write_text(cap['text'],encoding='utf8')
-        g.filters.append(f'{last}drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize={max(12,h//22)}:'
+        g.filters.append(f'{last}drawtext=fontfile=font.ttf:textfile=text{i}.txt:expansion=none:fontsize={caption_size(h)}:'
                          f'fontcolor=white:borderw={max(1,h//360)}:bordercolor=black:x=(w-tw)/2:y=h*0.83-th/2:'
                          f"enable='gte(t,{cap['start']})*lt(t,{cap['end']})'[cap{i}]")
         last = f'[cap{i}]'
@@ -339,22 +367,110 @@ def picture(edit,tmp,draft):
 
 def levels(path,target):
     result = tool(['ffmpeg','-nostdin','-hide_banner','-nostats','-i',path,'-vn','-af',
-                   f'loudnorm=I={target}:TP=-1.5:print_format=json','-f','null','-'])
+                   f'loudnorm=I={target}:TP=-2.5:print_format=json','-f','null','-'])
     return json.loads(result.stderr[result.stderr.rfind('{'):result.stderr.rfind('}')+1])
 
 
-def encode(tmp,target):
+def encoded_levels(path):
+    log = tool(['ffmpeg','-nostdin','-hide_banner','-nostats','-i',path,'-vn','-af','ebur128=peak=true',
+                '-f','null','-']).stderr.rpartition('Summary:')[2]
+    integrated = re.search(r'\bI:\s+(-?[\d.]+|-inf) LUFS',log)
+    peak = re.search(r'Peak:\s+(-?[\d.]+|-inf) dBFS',log)
+    if not integrated or not peak: raise Stop('Cannot read the encoded EBU meter. Check the ffmpeg build.')
+    i = float(integrated[1])
+    return {'input_i':i if i > -70 else -math.inf, 'input_tp':float(peak[1])}
+
+
+def mux(tmp,audio,filt,out):
+    tool(['ffmpeg','-nostdin','-v','error','-n','-i','picture.mp4','-i',audio,'-map','0:v','-map','1:a',
+          '-c:v','copy','-af',filt,'-ar','48000','-c:a','aac','-b:a','192k','-movflags','+faststart',out],tmp)
+
+
+def correction(target,integrated,peak):
+    if not math.isfinite(integrated): return -1.6-peak if peak > -1.5 else None
+    if abs(target-integrated) <= 0.3 and peak <= -1.5: return None
+    # Keep a tenth of a dB for variation on the second AAC encode.
+    return min(target-integrated,-1.6-peak)
+
+
+def encode(tmp,target,edit):
+    audio = edit.data['audio']
+    active = (audio['clips'] and any('clip' in s and stream(edit.media[s['clip']],'audio') for s in edit.data['video']))
+    active = active or any(m['gain'] or any(w['gain'] for w in m.get('loud',[])) for m in audio.get('music',[]))
+    if not active and not any(e['gain'] for e in audio.get('extra',[])):
+        print('No sound source is active: rendering silence without loudness normalisation.')
+        mux(tmp,'mix.wav','anull','film.mp4')
+        return {'input_i':'-inf','input_tp':'-inf'}
     stats = levels(tmp/'mix.wav',target)
-    filt = f'loudnorm=I={target}:TP=-1.5'
+    measured = float(stats['input_i'])
+    if target-measured > 20 and (math.isfinite(measured) or edit.length >= 0.4):
+        raise Stop('The mix is nearly silent. Raising it would only raise noise. Check audio.clips, the music gain, or choose a lower target.')
+    filt = f'loudnorm=I={target}:TP=-2.5'
     if all(math.isfinite(float(stats[k])) for k in ('input_i','input_tp','input_lra','input_thresh','target_offset')):
         filt += (':measured_I={input_i}:measured_TP={input_tp}:measured_LRA={input_lra}'
                  ':measured_thresh={input_thresh}:offset={target_offset}:linear=true').format(**stats)
     elif not math.isfinite(float(stats['input_i'])):
         # Silence (and audio shorter than an EBU block) has no integrated target.
         peak = float(stats['input_tp'])
-        filt = f'volume={min(0,-1.5-peak)}dB' if math.isfinite(peak) else 'anull'
-    tool(['ffmpeg','-nostdin','-v','error','-n','-i','picture.mp4','-i','mix.wav','-map','0:v','-map','1:a',
-          '-c:v','copy','-af',filt,'-ar','48000','-c:a','aac','-b:a','192k','-movflags','+faststart','film.mp4'],tmp)
+        filt = f'volume={min(0,-2.5-peak)}dB' if math.isfinite(peak) else 'anull'
+    # Keep the normalised PCM: any correction is one fixed gain, not a second lossy generation.
+    tool(['ffmpeg','-nostdin','-v','error','-n','-i','mix.wav','-af',filt,'-ar','48000','-c:a','pcm_f32le','norm.wav'],tmp)
+    mux(tmp,'norm.wav','anull','film.mp4')
+    final = tmp/'film.mp4'
+    stats = encoded_levels(final)
+    gain = correction(target,float(stats['input_i']),float(stats['input_tp']))
+    if gain is not None and math.isfinite(gain):
+        mux(tmp,'norm.wav',f'volume={gain}dB','adjusted.mp4')
+        (tmp/'adjusted.mp4').replace(final)
+        stats = encoded_levels(final)
+    return stats
+
+
+def verify_takes(edit,draft):
+    manifest = edit.root/'film.json'
+    if not manifest.exists():
+        if not draft: raise Stop('Cannot check the clips. Use --draft or put the edit in the film folder beside film.json.')
+        print('Warning: without film.json the clips were not checked against reviewed takes.')
+        return
+    film = Film(manifest)
+    wanted = {inside(edit.root,s['clip'],'clip'):s['clip'] for s in edit.data['video'] if 'clip' in s}
+    found = set()
+    for scene in objects(film.data,'scenes'):
+        for n,folder,name,_ in usable_takes(film,scene['id']):
+            clip = inside(edit.root,name,'clip')
+            if clip not in wanted: continue
+            found.add(clip)
+            if draft: continue
+            label = f"{scene['id']}/take{n} ({name})"
+            measures = inside(edit.root,(folder/'measures.json').relative_to(edit.root).as_posix(),label)
+            data = load(measures) if measures.is_file() else {}
+            if not isinstance(data,dict): raise Stop(f'Check measures.json for {label}.')
+            if 'sha256' not in data:
+                print(f'{label}: the clip could not be checked against its review (no recorded hash).')
+            elif data['sha256'] != clip_sha256(clip):
+                raise Stop(f'{label}: the clip differs from its reviewed bytes. Review the current clip.')
+    missing = [name for clip,name in wanted.items() if clip not in found]
+    if missing:
+        message = 'Choose a collected clip of a usable reviewed take instead of '+', '.join(missing)+'.'
+        if not draft: raise Stop(message)
+        print('Warning: '+message)
+
+
+def publish(source,destination):
+    try:
+        os.link(source,destination)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # Some filesystems cannot link. Still never open an existing name.
+    output = destination.open('xb')
+    try:
+        with output, source.open('rb') as data:
+            shutil.copyfileobj(data,output)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def render(edit,draft):
@@ -362,25 +478,17 @@ def render(edit,draft):
     if draft: path = path.with_stem(path.stem+'_draft')
     measures = path.with_suffix('.measures.json')
     if path.exists() or measures.exists(): raise Stop('Output already exists. Choose a new name.')
-    if (edit.root/'film.json').exists():
-        film = Film(edit.root/'film.json')
-        keep = {inside(edit.root,t[2],'take') for s in objects(film.data,'scenes') for t in reviewed(film,s['id'])}
-        missing = [s['clip'] for s in edit.data['video'] if 'clip' in s and inside(edit.root,s['clip'],'clip') not in keep]
-        if missing:
-            message = 'Choose a collected clip of a reviewed take instead of '+', '.join(missing)+'.'
-            if not draft: raise Stop(message)
-            print('Warning: '+message)
+    verify_takes(edit,draft)
     path.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         tmp = Path(folder)
         mix_sound(edit,tmp)
         picture(edit,tmp,draft)
         target = edit.data['audio'].get('loudness',-14)
-        encode(tmp,target)
+        stats = encode(tmp,target,edit)
         output = tmp/'film.mp4'
         info = probe(output)
         vid = stream(info,'video')
-        stats = levels(output,target)
         finite = lambda k: float(stats[k]) if math.isfinite(float(stats[k])) else None
         data = {'width':vid['width'],'height':vid['height'],'seconds':float(info['format']['duration']),
                 'fps':float(Fraction(vid['avg_frame_rate'])),'has_sound':bool(stream(info,'audio')),
@@ -388,11 +496,11 @@ def render(edit,draft):
                 'overlays':edit.data.get('overlays',[]),'captions':edit.data.get('captions',[]),'audio':edit.data['audio']}
         report = tmp/'report.json'
         report.write_text(json.dumps(data,indent=2)+'\n',encoding='utf8',newline='\n')
-        # Publish complete files only. A concurrent render cannot replace either name.
+        # Never replace either name, including when a second render wins the race.
         try:
-            os.link(output,path)
-            try: os.link(report,measures)
-            except OSError:
+            publish(output,path)
+            try: publish(report,measures)
+            except BaseException:
                 path.unlink()
                 raise
         except FileExistsError as exc:
@@ -401,6 +509,8 @@ def render(edit,draft):
 
 
 def main():
+    for console in (sys.stdout,sys.stderr):
+        if hasattr(console,'reconfigure'): console.reconfigure(errors='backslashreplace')
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command',required=True)
     for cmd in ('check','render','propose'):

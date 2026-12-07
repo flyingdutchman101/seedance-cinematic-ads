@@ -1,7 +1,10 @@
 """Exercise the local edit commands on generated media only."""
 import array
 import copy
+import hashlib
 import json
+import re
+from unittest import mock
 import math
 import os
 from pathlib import Path
@@ -35,6 +38,8 @@ class EditTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)/'film'
         shutil.copytree(self.assets, self.root)
+        (self.root/'film.json').write_text('{"scenes":[{"id":"sources","seconds":4}]}')
+        for n,name in enumerate(('one.mp4','two.mp4','change.mp4'),1): self.take('sources',n,name,'keep')
         self.edit = {'width':320, 'height':180, 'fps':25, 'video':[
             {'clip':'one.mp4', 'in':0.4, 'out':1.4}, {'clip':'two.mp4', 'in':0, 'out':0.8},
             {'card':'card.png', 'seconds':0.4}], 'audio':{'clips':1}, 'output':'post/edit.mp4'}
@@ -43,7 +48,8 @@ class EditTest(unittest.TestCase):
         path = self.root/'edit.json'
         path.write_text(json.dumps(self.edit), encoding='utf8')
         result = subprocess.run([sys.executable, SCRIPT, cmd, self.root/'film.json' if cmd=='propose' else path, *args],
-                                capture_output=True, text=True, env=env)
+                                capture_output=True, text=True, env=env,
+                                encoding=(env or {}).get('PYTHONIOENCODING'))
         text = result.stdout + result.stderr
         self.assertNotIn('Traceback', text)
         self.assertEqual(result.returncode == 0, good, text)
@@ -86,7 +92,7 @@ class EditTest(unittest.TestCase):
         (folder/'review.md').write_text('Answer: checked\n'*10+'Verdict: '+verdict+'\n')
         if words is not None:
             (folder/'measures.json').write_text(json.dumps({'transcript':{'ok':True,'segments':[
-                {'words':[{'text':'Wait','t':t} for t in words]}]}}))
+                {'end':max(words,default=0),'words':[{'text':'Wait','t':t} for t in words]}]}}))
 
     def test_propose(self):
         (self.root/'film.json').write_text(json.dumps({'scenes':[{'id':s,'seconds':4} for s in ('first','empty','last','edge')]}))
@@ -128,6 +134,50 @@ class EditTest(unittest.TestCase):
         self.assertIn('new name',self.command('render','--draft',good=False))
         self.assertFalse(path.exists())
 
+    def test_rejected_take(self):
+        for verdict in ('rEjeCt sound','REDO this'):
+            with self.subTest(verdict=verdict):
+                (self.root/'runs/sources/take1/review.md').write_text('Answer: yes\n'*10+'Verdict: '+verdict)
+                self.assertIn('one.mp4',self.command('render',good=False))
+                self.edit['output'] = f'post/{verdict[:3]}.mp4'
+                text = self.command('render','--draft')
+                self.assertRegex(text,r'Warning[^\n]*one\.mp4')
+
+    def test_manifest_required(self):
+        (self.root/'film.json').unlink()
+        text = self.command('render',good=False)
+        self.assertIn('--draft',text)
+        self.assertIn('film folder',text)
+        self.assertIn('not checked',self.command('render','--draft'))
+
+    def test_review_hash(self):
+        folder = self.root/'runs/sources/take1'
+        clip = self.root/'one.mp4'
+        result = subprocess.run([sys.executable,SCRIPT.with_name('review_clip.py'),clip,'--out',folder,'--no-transcript'],capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        data = json.loads((folder/'measures.json').read_text())
+        self.assertEqual(data.get('sha256'),hashlib.sha256(clip.read_bytes()).hexdigest())
+        (folder/'review.md').write_text('Answer: checked\n'*10+'Verdict: keep')
+        self.edit['video'] = [self.edit['video'][0]]
+        self.assertNotIn('could not be checked',self.command('render'))
+        shutil.copyfile(self.root/'two.mp4',clip)
+        self.edit['output'] = 'post/check.mp4'
+        text = self.command('render',good=False)
+        self.assertIn('take1',text)
+        self.assertIn('one.mp4',text)
+        del data['sha256']
+        (folder/'measures.json').write_text(json.dumps(data))
+        self.assertRegex(self.command('render'),r'take1[^\n]*could not be checked')
+
+    def test_word_tail(self):
+        folder = self.root/'runs/sources/take1'
+        (folder/'measures.json').write_text(json.dumps({'transcript':{'ok':True,'segments':[
+            {'words':[{'text':'Wait','t':0.7}], 'end':1.2}]}}))
+        (self.root/'runs/sources/take2/status.json').write_text('{"status":"pending"}')
+        self.command('propose')
+        row, = json.loads((self.root/'edit.proposed.json').read_text())['video']
+        self.assertAlmostEqual(row['out'],1.6)
+
     def test_review_gate(self):
         (self.root/'film.json').write_text('{"scenes":[{"id":"first","seconds":4}]}')
         self.take('first',1,'one.mp4','keep')
@@ -155,6 +205,11 @@ class EditTest(unittest.TestCase):
         self.assertGreater(delta(0.48),200)
         for at in (0.24,0.8): self.assertTrue(30<delta(at)<180,at)
         for at in (0,0.92): self.assertLess(delta(at),3)
+        # With no fades, a too-long window cannot be hidden behind transparent pixels.
+        self.edit['overlays'][0].update(fade_in=0,fade_out=0)
+        marked = self.render('steady')
+        for at in (0.06,0.98): self.assertLess(delta(at),3)
+        for at in (0.28,0.76): self.assertGreater(delta(at),200)
 
     def test_captions(self):
         # Discover a font independently of the assembler, including user-installed fonts.
@@ -169,6 +224,16 @@ class EditTest(unittest.TestCase):
         self.assertIn('SEEDANCE_FONT',self.command('render',good=False,env=dict(os.environ,SEEDANCE_FONT=str(self.root/'missing.ttf'))))
         self.command('render',env=dict(os.environ,SEEDANCE_FONT=str(font)))
         with_font = self.root/'post/edit.mp4'
+        # The 180-pixel canvas calls for 10-pixel type. Compare ink width to the same font at that size.
+        shutil.copyfile(font,self.root/'reference.ttf')
+        (self.root/'caption.txt').write_text(self.edit['captions'][0]['text'],encoding='utf8')
+        ref = subprocess.check_output(['ffmpeg','-v','error','-f','lavfi','-i','color=black:s=320x180',
+                  '-vf','drawtext=fontfile=reference.ttf:textfile=caption.txt:expansion=none:fontsize=10:fontcolor=white:x=0:y=50,format=gray',
+                  '-frames:v','1','-f','rawvideo','-'],cwd=self.root)
+        def ink_width(frame):
+            xs = [i%320 for i,pixel in enumerate(frame) if pixel>80]
+            return max(xs)-min(xs)+1
+        self.assertAlmostEqual(ink_width(self.pixels(with_font,0.52,'320:180:0:0')),ink_width(ref),delta=2)
         del self.edit['captions']
         plain = self.render('plain')
         for at,expected in [(0,False),(0.52,True),(0.92,False)]:
@@ -192,9 +257,12 @@ class EditTest(unittest.TestCase):
             import re
             log = subprocess.run(['ffmpeg','-i',path,'-vn','-af','ebur128=peak=true','-f','null','-'],capture_output=True,text=True).stderr
             measured = float(re.findall(r'I:\s+(-?[\d.]+) LUFS',log)[-1])
-            self.assertAlmostEqual(measured,target,delta=1.5)
+            self.assertAlmostEqual(measured,target,delta=0.5)
+            peak = float(re.findall(r'Peak:\s+(-?[\d.]+) dBFS',log)[-1])
+            self.assertLessEqual(peak,-1.4)
             measures = json.loads(path.with_suffix('.measures.json').read_text())
             self.assertAlmostEqual(measures['integrated_lufs'],measured,delta=0.3)
+            self.assertAlmostEqual(measures['true_peak_db'],peak,delta=0.2)
             outputs.append(self.rms(path,1))
         self.assertGreater(outputs[0],outputs[1]*2)
         self.edit['audio'] = {'clips':0}
@@ -235,6 +303,148 @@ class EditTest(unittest.TestCase):
         self.edit['video'] = [{'clip':'one.mp4','in':0.4,'out':1.4}]*2
         p = self.render('join')
         for at in (0.996,1.0): self.assertLess(self.rms(p,at,0.004),0.3*self.rms(p,0.5))
+
+    def test_caption_limits_and_console(self):
+        cap = {'text':'x'*52,'start':0,'end':1}
+        self.edit['captions'] = [cap]
+        self.command()
+        for text,reason in [('x'*53,'52 characters'),('Wait \U0001f600','usual fonts cannot draw')]:
+            with self.subTest(reason=reason):
+                cap['text'] = text
+                out = self.command(good=False)
+                self.assertIn('captions[0]',out)
+                self.assertIn(reason,out)
+        cap['text'] = 'Café — 水'
+        self.command(env=dict(os.environ,PYTHONIOENCODING='cp1252'))
+
+    def test_bounds(self):
+        cases = [('width',14,'16'),('width',7682,'7680'),('height',14,'16'),('height',4322,'4320'),
+                 ('width',17,'even'),('height',17,'even'),('fps',0,'1'),('fps',121,'120'),
+                 ('video',[{'card':'card.png','seconds':1}]*501,'500'),('video',[{'card':'card.png','seconds':3600.01}],'3600')]
+        base = self.edit.copy()
+        for key,val,reason in cases:
+            with self.subTest(key=key,reason=reason):
+                self.edit = dict(base,**{key:val})
+                self.assertIn(reason,self.command(good=False))
+        self.edit.update(width=7680,height=4320,fps=120,video=[{'card':'card.png','seconds':3600}])
+        self.command()
+
+    def test_music_ramps(self):
+        self.edit['video'] = [{'clip':'one.mp4','in':0,'out':3}]
+        loud = [{'from':1,'to':2,'gain':1}]
+        self.edit['audio'] = {'clips':0,'music':[{'file':'tone.wav','gain':0.1,'loud':loud}]}
+        path = self.render()
+        full = self.rms(path,1.4,0.024)
+        for at in (1.014,1.962):
+            ratio = self.rms(path,at,0.021)/full
+            with self.subTest(at=at): self.assertTrue(0.35 < ratio < 0.8,(at,ratio))
+        loud.append({'from':0.8,'to':1.2,'gain':0.5})
+        self.assertIn('overlap',self.command(good=False))
+
+    def test_anamorphic(self):
+        ff('-f','lavfi','-i','color=black:s=160x180:r=25:d=1','-vf','drawbox=x=60:y=50:w=40:h=80:color=white:t=fill,setsar=2/1',self.root/'change.mp4')
+        self.edit['video'] = [{'clip':'change.mp4','in':0,'out':1}]
+        frame = self.pixels(self.render(),0.4,'320:180:0:0')
+        self.assertAlmostEqual(sum(v>128 for v in frame[90*320:91*320]),80,delta=2)
+        self.assertAlmostEqual(sum(v>128 for v in frame[160::320]),80,delta=2)
+
+    def test_font_search(self):
+        from assemble import caption_font
+        folder = self.root/'fonts'; folder.mkdir()
+        env = dict(os.environ,SEEDANCE_FONT_DIR=str(folder)); env.pop('SEEDANCE_FONT',None)
+        self.edit['captions'] = [{'text':'Wait','start':0,'end':1}]
+        with self.subTest(case='empty directory'):
+            self.assertIn('SEEDANCE_FONT',self.command('render',good=False,env=env))
+        # Test discovery, not font rendering: a file marker is enough for the lookup.
+        candidate = folder/'DejaVuSans.ttf'; candidate.touch()
+        with mock.patch.dict(os.environ,env,clear=True): self.assertEqual(caption_font(),candidate)
+
+    def test_publish_fallback_and_cleanup(self):
+        from assemble import Edit, render
+        self.command()
+        edit = Edit(self.root/'edit.json')
+        path = self.root/'post/edit.mp4'
+        with mock.patch('os.link',side_effect=OSError('no hard links on this volume')):
+            render(edit,False)
+        self.assertTrue(path.is_file())
+        self.assertTrue(path.with_suffix('.measures.json').is_file())
+        self.assertGreater(path.stat().st_size,500)
+        path.unlink(); path.with_suffix('.measures.json').unlink()
+        def race(src,dst):
+            Path(dst).write_bytes(b'existing export')
+            raise FileExistsError('other render won')
+        with mock.patch('os.link',side_effect=race), self.assertRaisesRegex(ValueError,'new name'):
+            render(edit,False)
+        self.assertEqual(path.read_bytes(),b'existing export')
+        # Existing destination wins even before the reviewed-take check, not just at publish.
+        (self.root/'film.json').unlink()
+        self.assertIn('new name',self.command('render',good=False))
+        self.assertEqual(list(path.parent.iterdir()),[path])
+
+    def test_fallback_race_and_interrupt(self):
+        from assemble import Edit, render
+        self.command()
+        edit = Edit(self.root/'edit.json')
+        path = self.root/'post/edit.mp4'
+        def unsupported(src,dst):
+            if not Path(dst).exists(): Path(dst).write_bytes(b'other writer')
+            raise OSError('unsupported')
+        with mock.patch('os.link',side_effect=unsupported), self.assertRaisesRegex(ValueError,'new name'):
+            render(edit,True)
+        draft = path.with_stem('edit_draft')
+        self.assertEqual(draft.read_bytes(),b'other writer')
+        with mock.patch('os.link',side_effect=OSError('unsupported')), mock.patch('shutil.copyfileobj',side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            render(edit,False)
+        self.assertEqual(list(path.parent.iterdir()),[draft])
+
+    def test_encoded_transient(self):
+        ff('-f','lavfi','-i',"aevalsrc='0.06*sin(2*PI*440*t)+0.88*between(t,1.3,1.303)*sin(2*PI*6000*t)':s=48000:d=3",self.root/'pulse.wav')
+        self.edit['video'] = [{'clip':'one.mp4','in':0,'out':3}]
+        self.edit['audio'] = {'clips':0,'extra':[{'file':'pulse.wav','at':0,'gain':1}]}
+        p = self.render()
+        log = subprocess.run(['ffmpeg','-i',p,'-vn','-af','ebur128=peak=true','-f','null','-'],capture_output=True,text=True).stderr
+        peak = float(re.findall(r'Peak:\s+(-?[\d.]+) dBFS',log)[-1])
+        self.assertLessEqual(peak,-1.4)
+        self.assertAlmostEqual(json.loads(p.with_suffix('.measures.json').read_text())['true_peak_db'],peak,delta=0.2)
+
+    def test_post_encode_gain(self):
+        # The late, louder passage makes the first loudnorm pass undershoot despite ample peak headroom.
+        ff('-f','lavfi','-i',"aevalsrc='0.3*sin(2*PI*330*t)*(0.2+0.8*gte(t,4))':s=48000:d=6",self.root/'step.wav')
+        self.edit['video'] = [{'card':'card.png','seconds':6}]
+        self.edit['audio'] = {'clips':0,'extra':[{'file':'step.wav','at':0,'gain':1}]}
+        p = self.render()
+        report = json.loads(p.with_suffix('.measures.json').read_text())
+        log = subprocess.run(['ffmpeg','-i',p,'-vn','-af','ebur128=peak=true','-f','null','-'],capture_output=True,text=True).stderr
+        measured = float(re.findall(r'I:\s+(-?[\d.]+) LUFS',log)[-1])
+        self.assertAlmostEqual(measured,-14,delta=0.5)
+        self.assertAlmostEqual(report['integrated_lufs'],measured,delta=0.2)
+
+    def test_correction_limits(self):
+        from assemble import correction
+        self.assertIsNone(correction(-14,-14.2,-4))
+        self.assertAlmostEqual(correction(-14,-15,-5),1)
+        self.assertLessEqual(correction(-14,-14.1,-1.2),-0.3)
+        self.assertLessEqual(correction(-14,-16,-1.7),0.2)
+        # Shorter than an integrated meter block: no gain target, only reduce excessive peaks.
+        self.assertIsNone(correction(-14,-math.inf,-3))
+        self.assertLessEqual(correction(-14,-math.inf,-0.5),-1)
+
+    def test_quiet_and_muted(self):
+        self.edit['audio']['clips'] = 0.0001
+        text = self.command('render',good=False)
+        for s in ('nearly silent','noise','audio.clips','music','lower'): self.assertIn(s,text)
+        self.edit['audio']['clips'] = 0
+        self.assertIn('rendering silence',self.command('render'))
+        self.assertLess(self.rms(self.root/'post/edit.mp4',0.4),0.0001)
+
+    def test_extra_gain(self):
+        self.edit['video'] = [{'clip':'one.mp4','in':0,'out':3}]
+        self.edit['audio'].update(clips=0,extra=[{'file':'tone.wav','gain':0.6,'at':0.4}, {'file':'tone.wav','gain':1.2,'at':1.8}])
+        path = self.render()
+        first,second = self.rms(path,0.5),self.rms(path,1.9)
+        self.assertGreater(first,0.01)
+        self.assertGreater(second,0.01)
+        self.assertAlmostEqual(second/first,2,delta=0.1)
 
     def test_timeline(self):
         (self.root/'film.json').write_text('{"scenes":[{"id":"first","seconds":4}]}')
