@@ -40,7 +40,7 @@ The script now states the draft's length, so the quote covers the whole take. Th
 
 ## The Motion picture route
 
-`scripts/motion.py` uploads the edit's picture sources, then sends a picture-only document to Krea Motion. Ask before sending files or text. Upload, project creation, lint, preview and project reads are free. Building the document and mixing the final sound are local. Export makes an MP4 of the project and may be charged. [Observed, 2026-12-07: one 35-second export at 720p did not move the balance. One reading, not a price.] An export cannot be quoted; nothing limits its cost except the balance. The balance before is recorded and compared after. Ask for the user's words for each export; see `post.md` for the steps and limits.
+`scripts/motion.py` uploads the edit's picture sources, then sends a picture-only document to Krea Motion. Ask before sending files or text. Upload, project creation, lint, preview and project reads did not move the balance in the runs so far (observed on 2026-12-07; Krea publishes no price for them). Building the document and mixing the final sound are local. Export makes an MP4 of the project and may be charged. [Observed, 2026-12-07: one 35-second export at 720p did not move the balance. One reading, not a price.] An export cannot be quoted; nothing limits its cost except the balance. The balance before is recorded and compared after. Ask for the user's words for each export; see `post.md` for the steps and limits.
 
 ## The scene route through the Harness tools
 
