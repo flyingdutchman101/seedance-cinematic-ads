@@ -1,6 +1,20 @@
 # The edit
 
-The film is finished here. Fill `edit-plan.md` from the delivered clips.
+Fill `edit-plan.md` from the delivered clips. Use it for the choices; `edit.json` holds the cuts the local renderer will make.
+
+## Assemble the film
+
+Run these commands from the skill folder. Replace `FILM` with the film folder.
+
+1. `python scripts/assemble.py propose FILM/film.json` writes `edit.proposed.json`. For each scene it picks the newest collected, reviewed take whose verdict does not start with reject or redo. It leaves 0.3 s before the first timed word and 0.4 s after the last. Without words it keeps the whole take. Read the missing-scene list; fix omissions before export.
+2. Copy the proposal to `FILM/edit.json`, or copy the cuts into your existing edit. See `templates/edit.json` for a complete example. Use paths relative to the film folder. Set the frame size, frame rate and an unused `.mp4` name under `post/`.
+3. List the picture in order under `video`. Clip `in` and `out` are times in that source. A `card` is a still, held for `seconds` with no sound. Each segment must last at least 0.2 s. Make cards and overlay images yourself or ask the user for them. The script does not draw interfaces or animate layouts.
+4. All other times are seconds from the **start of the edit**. An overlay fits at `x`, `y` pixels from the top left. Give it `start`, `end` and optional opacity fades in seconds. A caption is one line with a start and end. Set `SEEDANCE_FONT` to a font file if the system has no common sans-serif font.
+5. Set `audio.clips` to the gain of the clips' own sound (1 leaves it alone; 0 mutes it). Music loops from start to finish. Its `gain` is replaced during each `loud` window (`from`, `to`, `gain`). An `extra` plays once, at `at`, at its own `gain`; leave room for its whole length. Gains are multipliers, not dB. Omit unused lists. The mix targets `audio.loudness`, normally -14 LUFS, with a -1.5 dB true-peak ceiling.
+6. `python scripts/assemble.py check FILM/edit.json` prints the timeline. Compare edit and planned lengths. `python scripts/assemble.py render FILM/edit.json --draft` makes a half-size `_draft.mp4`. Watch once muted and listen once with eyes closed. Adjust the edit and choose a fresh name for the next export.
+7. `python scripts/assemble.py render FILM/edit.json` makes the full-size H.264/AAC film. With a manifest present, every clip must be collected and reviewed. Read the `.measures.json` beside the export for the actual length, size, fps, sound, measured loudness and true peak. A silent mix has no finite loudness or peak; these read `null`.
+
+The craft notes below also cover work in a separate editor: colour grading, grain, frame freezes, moving type and upscaling are not automatic steps of this script.
 
 ## Picture
 

@@ -1,6 +1,6 @@
 # seedance-cinematic-ads
 
-An agent skill for making film-look video ads with Seedance 2.5 on Krea. The user says what they want; the agent defines the idea, the scenes and their segments, the characters, the script and the lighting style, and then walks a fixed path to finished clips. Every stage ends at a gate that scripts check and the user approves.
+An agent skill for making film-look video ads with Seedance 2.5 on Krea. The user says what they want; the agent defines the idea, the scenes and their segments, the characters, the script and the lighting style, and then walks a fixed path from reviewed clips to a locally assembled film. Every stage ends at a gate that scripts check and the user approves.
 
 It is written for coding agents that load skills in the `SKILL.md` format. Start at [SKILL.md](SKILL.md).
 
@@ -16,7 +16,8 @@ It is written for coding agents that load skills in the `SKILL.md` format. Start
 | 6 | Prompts | One scene prompt per scene, holding the approved script and cut plan | `prompts` |
 | 7 | Generate | Upload, quote, the user's approval, one send, collect | a quote and approval per take |
 | 8 | Review | Measurements, a contact sheet, a checklist answered by looking and listening | review complete |
-| 9 | Fix, 10 Edit | The cheapest fix first; an edit plan from the delivered clips | |
+| 9 | Fix | The cheapest fix first | |
+| 10 | Edit | A proposed timeline, a hand-edited cut, a local draft and an H.264/AAC export with measurements ([instructions](references/post.md)) | watch and listen before final export |
 
 ## What is guaranteed and what is not
 
@@ -53,11 +54,13 @@ Check the scripts with:
 ```text
 python scripts/test_lint_prompt.py
 python scripts/test_scene_pipeline.py
+python scripts/test_assemble.py
 ```
 
 ## How much of this is tested
 
-- **The scripts:** 133 tests, and a mutation check (`python dev/mutation_check.py`) that lists 177 changes to guards. The last full run covered 176 of them; a separate test caught the one that omits the draft's length.
+- **The scripts:** 143 tests: 18 prompt checks, 115 pipeline checks and 10 local assembly checks. The mutation check (`python dev/mutation_check.py`) lists 191 changes to guards. Of the 177 earlier changes, the last full run covered 176; a separate test caught the one that omits the draft's length. A separate assembly run caught all 14 new changes.
+- **Local assembly:** The edit script was tested on generated test media only, not a real film.
 - **Finish pricing:** Without a length, the price check covers five seconds. At 1080p the earlier script was charged 2,106 units for 5 s and the Harness tool was charged 2,527.20 for 6 s (421.2 per second). The script now uses a DSHProxy whose `video` command takes `--finish` with `--duration`, so the quote covers the picked draft's length. The new command gave two real quotes: 2,106 for 5 s at 1080p and 4,060.8 for 6 s at 4K (676.8 per second). No finish has been charged through the new command.
 - **Independent review:** The first independent review covered the job driver, the gates and the linter; the second the creative gate and the approvals; the third re-checked the second's fixes and found two more holes (a spoken line with no speaker before it was never compared with the script, and giving one person another's sheet kept an approval alive). Every finding was fixed with a test. A fourth review found that a hand-edited draft record could send a finish; the script now rejects that record, and tests cover the rejection. A re-check confirmed that fix and found smaller faults; the fixes for those were checked by the tests and the mutation run, not by another review.
 - **Speech:** the local transcript was tried on two clips. It caught the words of both lines in one and invented words on the other, where nobody spoke. Script comparisons are tested against a stub, not a measured accuracy rate. Someone still checks who spoke and listens to disagreements.
@@ -76,8 +79,8 @@ Everything the takes showed is logged in [references/findings.md](references/fin
 SKILL.md        the entry point: rules, the path, the commands
 references/first-question.md  the keeper options to offer before writing the brief
 references/     one file per stage, the lighting styles, the findings log
-templates/      the starting files of a film folder
-scripts/        the linter, the gates, the job driver, the clip review, their tests
+templates/      the film's starting files, including a complete example edit.json
+scripts/        the linter, gates, job driver, clip review, local assembler and tests
 research/       cinematography award winners 2006 to 2025 and their lighting
 dev/            the mutation check
 ```

@@ -22,8 +22,22 @@ J, G, L, S = "scene_job.py", "film.py", "lint_prompt.py", "scenefile.py"
 FIELDS = '"scenes": pick("scenes", ("id", "seconds", "beat", "lines", "cuts", "references"))}'
 PLATES = 'fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}'
 CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}'
-R = "review_clip.py"
+R, A = "review_clip.py", "assemble.py"
 M = [
+ ("A01 accept a source outside the film", A, 'if not p.is_relative_to(root):', 'if False:'),
+ ("A02 allow output outside post", A, " or not self.output.is_relative_to(self.root/'post')", ''),
+ ("A03 allow non-MP4 output", A, "self.output.suffix.lower() != '.mp4' or ", ''),
+ ("A04 accept short segments", A, 'if b-a < 0.2-1e-9:', 'if False:'),
+ ("A05 allow negative starts", A, 'if a < 0 or a >= b or', 'if a >= b or'),
+ ("A06 allow backwards windows", A, ' or a >= b', ''),
+ ("A07 allow an overrun", A, ' or b > length + 1e-9', ''),
+ ("A08 allow off-frame overlays", A, 'if p+vid[size] > d[size]:', 'if False:'),
+ ("A09 accept a fade longer than the overlay", A, ' > b-a+1e-9:', ' > 100:'),
+ ("A10 allow multiline captions", A, ' or not text.isprintable()', ''),
+ ("A11 allow blank captions", A, ' or not text.strip()', ''),
+ ("A12 allow unknown fields", A, 'if missing or unknown:', 'if missing:'),
+ ("A13 allow a movie for a card", A, "if info['format']['format_name'] not in", "if False and info['format']['format_name'] not in"),
+ ("A14 choose rejected takes", A, " if not t[3].lower().startswith(('reject','redo'))", ''),
  # ---- machine speech is evidence, never a completed review ----
  ("R01 reject exactly 80 percent", R, 'score >= 0.8', 'score > 0.8'),
  ("R02 reject exactly 50 percent", R, 'score >= 0.5', 'score > 0.5'),
@@ -219,10 +233,10 @@ M = [
 ]
 
 
-def run_tests(copy: str, *cases: str) -> tuple[bool, str]:
-    """(all passed, the first failing test) for the pipeline tests of one copy."""
+def run_tests(copy: str, *cases: str, suite='test_scene_pipeline.py') -> tuple[bool, str]:
+    """(all passed, the first failing test) for one suite in a disposable copy."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    done = subprocess.run([sys.executable, os.path.join(copy, "scripts", "test_scene_pipeline.py"), "-f", *cases],
+    done = subprocess.run([sys.executable, os.path.join(copy, "scripts", suite), "-f", *cases],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     failed = [line.split(" ")[1] for line in done.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
     return done.returncode == 0, failed[0] if failed else ""
@@ -248,11 +262,15 @@ def main() -> int:
             shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__", ".git"))
             copies.put(copy)
         first = copies.get()
-        passed, failing = run_tests(first)
+        def suite(file):
+            return 'test_assemble.py' if file == A else 'test_scene_pipeline.py'
+
+        for tests in sorted({suite(file) for _, file, _, _ in chosen}):
+            passed, failing = run_tests(first, suite=tests)
+            if not passed:
+                print(f"The tests fail before any change ({failing}); nothing to learn from mutants.")
+                return 1
         copies.put(first)
-        if not passed:
-            print(f"The tests fail before any change ({failing}); nothing to learn from mutants.")
-            return 1
 
         def one(mutant) -> tuple[str, str]:
             name, file, find, replace = mutant
@@ -266,7 +284,7 @@ def main() -> int:
                 try:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original.replace(find, replace))
-                    passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy)
+                    passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy, suite=suite(file))
                 finally:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original)

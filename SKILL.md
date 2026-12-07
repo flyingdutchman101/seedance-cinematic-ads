@@ -1,6 +1,6 @@
 ---
 name: seedance-cinematic-ads
-description: Make film-look video ads with Seedance 2.5 on Krea through a gated process - from the user's request the agent defines the idea, scenes, segments, characters, script and lighting style, then casting from real photos, character sheets, location plates, scene prompts, one approved paid job at a time, measured review and an edit plan. Load when asked to create, plan, cast, light, prompt, generate, review or fix such an ad or one of its scenes.
+description: Make film-look video ads with Seedance 2.5 on Krea through a gated process - from the user's request the agent defines the idea, scenes, segments, characters, script and lighting style, then casting from real photos, character sheets, location plates, scene prompts, one approved paid job at a time, measured review and a local film edit. Load when asked to create, plan, cast, light, prompt, generate, review or fix such an ad or one of its scenes.
 ---
 
 # Cinematic ads on Seedance 2.5
@@ -55,7 +55,7 @@ Each stage ends at a gate. A gate passes when its checks pass and the user's app
 | 7 | Generate | Per scene: ✋ ask, upload, quote, ✋ ask, approve, submit, collect. Draft first, riskiest scene alone. Review; ask which draft to keep. Quote and approve its finish or a new take as the manifest specifies. | a quote and approval per take |
 | 8 | Review | `review_clip.py` on every take; answer every line of its `review.md`; add an entry to `references/findings.md`. The next take is not sent until this is done. | review complete |
 | 9 | Fix | Cheapest first: trim, then one changed sentence, then a new plate or style. After three failed takes of one scene, redesign it (`references/review-and-fix.md`). | |
-| 10 | Edit | Fill `edit-plan.md` from the delivered clips, never from the prompts (`references/post.md`). | |
+| 10 | Edit | Fill `edit-plan.md` from the delivered clips. Use `scripts/assemble.py` to propose cuts, edit `edit.json`, check it, render a draft, watch and listen, then render the film (`references/post.md`). | |
 
 What the `creative` gate fixes is binding: a prompt whose dialogue or cut times differ from the approved script and cut plan is refused, and changing a line, a scene or a lighting style reopens the gate.
 
@@ -99,10 +99,10 @@ Both `approve` commands record what the user said; they are not the approval (ha
 | `references/locations-and-plates.md` | Stage 5 |
 | `references/scene-prompts.md` | Stage 6 |
 | `references/review-and-fix.md` | Stages 7 to 9 |
-| `references/post.md` | Stage 10 |
+| `references/post.md`, `templates/edit.json` | Stage 10: local edit commands and a complete edit file |
 | `references/findings.md` | Before writing prompts; after every take |
 | `references/clip-prompts.md` | The text-only route |
 | `templates/` | The film folder's starting files |
 | `CREDITS.md` | Sources and the attribution this skill must keep |
 
-`python scripts/test_lint_prompt.py` and `python scripts/test_scene_pipeline.py` check the scripts.
+Check the scripts with `python scripts/test_lint_prompt.py`, `python scripts/test_scene_pipeline.py` and `python scripts/test_assemble.py`.

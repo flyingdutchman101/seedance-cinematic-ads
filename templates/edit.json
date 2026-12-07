@@ -1,0 +1,22 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "fps": 24,
+  "video": [
+    {"clip": "clips/scene_take1.mp4", "in": 0.3, "out": 3.3},
+    {"card": "post/card.png", "seconds": 2.0}
+  ],
+  "overlays": [
+    {"image": "post/label.png", "start": 0.5, "end": 2.5, "x": 120, "y": 760, "fade_in": 0.18, "fade_out": 0.12}
+  ],
+  "captions": [
+    {"text": "Ready yet?", "start": 0.8, "end": 1.8}
+  ],
+  "audio": {
+    "clips": 1.0,
+    "music": [{"file": "post/bed.wav", "gain": 0.15, "loud": [{"from": 3.0, "to": 5.0, "gain": 0.6}]}],
+    "extra": [{"file": "post/line.wav", "at": 3.1, "gain": 1.0}],
+    "loudness": -14
+  },
+  "output": "post/film_v1.mp4"
+}
