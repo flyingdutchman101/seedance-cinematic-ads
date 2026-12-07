@@ -47,7 +47,7 @@ M = [
  ("A21 omit final segment margin", A, 'end+0.4', 'end'),
  ("A22 choose oldest usable take", A, 'reversed(film.takes(scene))', 'film.takes(scene)'),
  ("A23 ignore chosen loudness target", A, "edit.data['audio'].get('loudness',-14)", '-14'),
- ("A24 accept excessive encoded true peak", A, 'and peak <= -1.5:', 'and peak <= 0:'),
+ ("A24 accept excessive encoded true peak", A, 'PEAK_LIMIT = -1.5', 'PEAK_LIMIT = 0.0'),
  ("A25 ignore absent caption font", A, "raise Stop('Set SEEDANCE_FONT to a readable sans-serif font file for the captions.')", "return Path('missing-font.ttf')"),
  ("A26 play extras from the start", A, "round(extra['at']*48000)", '0'),
  ("A27 ignore extra gain", A, "volume={extra['gain']}", 'volume=1'),
@@ -61,6 +61,7 @@ M = [
  ("A35 swallow hard-link publish collision", A, 'except FileExistsError:\n        raise', 'except FileExistsError:\n        return'),
  ("A36 substitute loudness for true peak", A, "'true_peak_db':finite('input_tp')", "'true_peak_db':finite('input_i')"),
  ("A37 omit measured gain correction", A, 'if gain is not None and math.isfinite(gain):', 'if False:'),
+ ("A38 stop peak attenuation one pass early", A, 'if attenuations == 3:', 'if attenuations == 2:'),
  # ---- machine speech is evidence, never a completed review ----
  ("R01 reject exactly 80 percent", R, 'score >= 0.8', 'score > 0.8'),
  ("R02 reject exactly 50 percent", R, 'score >= 0.5', 'score > 0.5'),

@@ -407,6 +407,62 @@ class EditTest(unittest.TestCase):
         self.assertLessEqual(peak,-1.4)
         self.assertAlmostEqual(json.loads(p.with_suffix('.measures.json').read_text())['true_peak_db'],peak,delta=0.2)
 
+    def test_hard_peak_on_encoded_burst(self):
+        # A 20 ms treble burst above a quiet bed. AAC moves the peak on re-encode.
+        ff('-f','lavfi','-i',"aevalsrc='0.04*sin(2*PI*440*t)+0.91*between(t,1.3,1.32)*sin(2*PI*9500*t)':s=48000:d=4",self.root/'burst.wav')
+        self.edit['video'] = [{'card':'card.png','seconds':4}]
+        self.edit['audio'] = {'clips':0,'extra':[{'file':'burst.wav','at':0,'gain':1}]}
+        text = self.command('render')
+        path = self.root/'post/edit.mp4'
+        log = subprocess.run(['ffmpeg','-i',path,'-vn','-af','ebur128=peak=true','-f','null','-'],capture_output=True,text=True,check=True).stderr
+        peak = float(re.findall(r'Peak:\s+(-?[\d.]+) dBFS',log)[-1])
+        loudness = float(re.findall(r'I:\s+(-?[\d.]+) LUFS',log)[-1])
+        self.assertLessEqual(peak,-1.5)
+        self.assertLess(loudness,-15)
+        report = json.loads(path.with_suffix('.measures.json').read_text())
+        self.assertAlmostEqual(report['true_peak_db'],peak,delta=0.2)
+        self.assertIs(report['loudness_limited_by_peak'],True)
+        self.assertIn(f'{-14-loudness:.1f} LU',text)
+        self.assertIn('peaks are high for its loudness',text)
+
+    def test_correction_then_repeated_attenuation(self):
+        from assemble import Edit, render
+        self.command()
+        # Emulate encoder peak movement at the meter boundary; measure actual AAC gain between passes.
+        readings = iter([(-16,-6),(-14,-0.5),(-15.2,-1.3),(-15.6,-1.8)])
+        levels = []
+        def meter(path):
+            levels.append(20*math.log10(self.rms(path,0.5)))
+            integrated,peak = next(readings)
+            return {'input_i':integrated,'input_tp':peak}
+        with mock.patch('assemble.encoded_levels',side_effect=meter): render(Edit(self.root/'edit.json'),False)
+        self.assertEqual(len(levels),4)
+        for step,db in enumerate((2.0,-1.2,-0.4)):
+            self.assertAlmostEqual(levels[step+1]-levels[step],db,delta=0.15)
+        report = json.loads((self.root/'post/edit.measures.json').read_text())
+        self.assertIs(report['loudness_limited_by_peak'],True)
+        self.assertEqual(report['true_peak_db'],-1.8)
+
+    def test_ebu_boundary_precision(self):
+        # Both tones round to -1.5 in the EBU summary, but only one is under the limit.
+        from assemble import encoded_levels
+        for amplitude in (0.844,0.839):
+            with self.subTest(amplitude=amplitude):
+                path = self.root/f'boundary{amplitude}.flac'
+                ff('-f','lavfi','-i',f'aevalsrc={amplitude}*sin(2*PI*1000*t):s=48000:d=1','-c:a','flac',path)
+                peak = encoded_levels(path)['input_tp']
+                self.assertEqual(peak > -1.5,20*math.log10(amplitude) > -1.5)
+
+    def test_uncontainable_peak_is_not_published(self):
+        from assemble import Edit, render
+        self.command()
+        # Inject a persistent reading at the external meter; exercise the real encoder and publication path.
+        with mock.patch('assemble.encoded_levels',return_value={'input_i':-18,'input_tp':-1.0}) as meter:
+            with self.assertRaisesRegex(ValueError,'three attenuation passes'):
+                render(Edit(self.root/'edit.json'),False)
+            self.assertEqual(meter.call_count,4)  # initial encode, then exactly three attenuations
+        self.assertEqual(list((self.root/'post').iterdir()),[])
+
     def test_post_encode_gain(self):
         # The late, louder passage makes the first loudnorm pass undershoot despite ample peak headroom.
         ff('-f','lavfi','-i',"aevalsrc='0.3*sin(2*PI*330*t)*(0.2+0.8*gte(t,4))':s=48000:d=6",self.root/'step.wav')
@@ -418,13 +474,17 @@ class EditTest(unittest.TestCase):
         measured = float(re.findall(r'I:\s+(-?[\d.]+) LUFS',log)[-1])
         self.assertAlmostEqual(measured,-14,delta=0.5)
         self.assertAlmostEqual(report['integrated_lufs'],measured,delta=0.2)
+        self.assertIs(report['loudness_limited_by_peak'],False)
 
     def test_correction_limits(self):
         from assemble import correction
         self.assertIsNone(correction(-14,-14.2,-4))
         self.assertAlmostEqual(correction(-14,-15,-5),1)
         self.assertLessEqual(correction(-14,-14.1,-1.2),-0.3)
-        self.assertLessEqual(correction(-14,-16,-1.7),0.2)
+        self.assertAlmostEqual(correction(-14,-16,-1.2),-0.5)
+        self.assertIsNone(correction(-14,-16,-1.7))
+        self.assertIsNone(correction(-14,-15,-3.49))
+        self.assertEqual(correction(-14,-15,-3.5),1)
         # Shorter than an integrated meter block: no gain target, only reduce excessive peaks.
         self.assertIsNone(correction(-14,-math.inf,-3))
         self.assertLessEqual(correction(-14,-math.inf,-0.5),-1)

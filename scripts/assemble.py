@@ -378,7 +378,17 @@ def encoded_levels(path):
     peak = re.search(r'Peak:\s+(-?[\d.]+|-inf) dBFS',log)
     if not integrated or not peak: raise Stop('Cannot read the encoded EBU meter. Check the ffmpeg build.')
     i = float(integrated[1])
-    return {'input_i':i if i > -70 else -math.inf, 'input_tp':float(peak[1])}
+    tp = float(peak[1])
+    if tp == PEAK_LIMIT:
+        # The summary rounds to tenths: a displayed -1.5 can actually be -1.46.
+        # Read the same meter's linear peak. Pad only this peak scan to flush its final block.
+        filt = 'apad=pad_dur=0.1,ebur128=peak=true:metadata=1,ametadata=mode=print:key=lavfi.r128.true_peak'
+        detail = tool(['ffmpeg','-nostdin','-hide_banner','-nostats','-i',path,'-vn','-af',filt,'-f','null','-']).stderr
+        values = re.findall(r'lavfi\.r128\.true_peak=([\d.]+)',detail)
+        if not values: raise Stop('Cannot verify a borderline true peak. No film was published.')
+        # Linear metadata has three decimal places. Use the high end of its rounding interval.
+        tp = 20*math.log10(max(map(float,values))+0.0005)
+    return {'input_i':i if i > -70 else -math.inf, 'input_tp':tp}
 
 
 def mux(tmp,audio,filt,out):
@@ -386,11 +396,51 @@ def mux(tmp,audio,filt,out):
           '-c:v','copy','-af',filt,'-ar','48000','-c:a','aac','-b:a','192k','-movflags','+faststart',out],tmp)
 
 
+PEAK_LIMIT = -1.5
+ENCODER_MARGIN = 1.0
+
+
 def correction(target,integrated,peak):
-    if not math.isfinite(integrated): return -1.6-peak if peak > -1.5 else None
-    if abs(target-integrated) <= 0.3 and peak <= -1.5: return None
-    # Keep a tenth of a dB for variation on the second AAC encode.
-    return min(target-integrated,-1.6-peak)
+    if peak > PEAK_LIMIT: return PEAK_LIMIT-peak-0.2
+    if not math.isfinite(integrated) or abs(target-integrated) <= 0.3: return None
+    gain = target-integrated
+    if gain > 0 and peak+gain+ENCODER_MARGIN > PEAK_LIMIT: return None
+    return gain
+
+
+def finish_sound(tmp,source,target,adjust_loudness):
+    """Meter every AAC encode; publish only a measured, compliant result."""
+    final = tmp/'film.mp4'
+    total_gain = 0.0
+
+    def encode_and_measure():
+        # Always encode from PCM. Corrections accumulate, but codec losses do not.
+        mux(tmp,source,f'volume={total_gain}dB','candidate.mp4')
+        (tmp/'candidate.mp4').replace(final)
+        return encoded_levels(final)
+
+    stats = encode_and_measure()
+    if adjust_loudness and stats['input_tp'] <= PEAK_LIMIT:
+        gain = correction(target,stats['input_i'],stats['input_tp'])
+        if gain is not None and math.isfinite(gain):
+            total_gain += gain
+            stats = encode_and_measure()
+
+    attenuations = 0
+    while stats['input_tp'] > PEAK_LIMIT:
+        if attenuations == 3:
+            raise Stop(f'The encoded true peak is still {stats["input_tp"]:g} dBTP after three attenuation passes. Lower the peaks in the sources; no film was published.')
+        total_gain += correction(target,stats['input_i'],stats['input_tp'])
+        attenuations += 1
+        stats = encode_and_measure()
+
+    deficit = target-stats['input_i']
+    limited = (adjust_loudness and math.isfinite(deficit) and deficit > 1.0 and
+               (attenuations > 0 or stats['input_tp']+deficit+ENCODER_MARGIN > PEAK_LIMIT))
+    if limited:
+        print(f"The export is {deficit:.1f} LU below target because the material's peaks are high for its loudness.")
+    stats['loudness_limited_by_peak'] = limited
+    return stats
 
 
 def encode(tmp,target,edit):
@@ -399,8 +449,7 @@ def encode(tmp,target,edit):
     active = active or any(m['gain'] or any(w['gain'] for w in m.get('loud',[])) for m in audio.get('music',[]))
     if not active and not any(e['gain'] for e in audio.get('extra',[])):
         print('No sound source is active: rendering silence without loudness normalisation.')
-        mux(tmp,'mix.wav','anull','film.mp4')
-        return {'input_i':'-inf','input_tp':'-inf'}
+        return finish_sound(tmp,'mix.wav',target,False)
     stats = levels(tmp/'mix.wav',target)
     measured = float(stats['input_i'])
     if target-measured > 20 and (math.isfinite(measured) or edit.length >= 0.4):
@@ -415,15 +464,7 @@ def encode(tmp,target,edit):
         filt = f'volume={min(0,-2.5-peak)}dB' if math.isfinite(peak) else 'anull'
     # Keep the normalised PCM: any correction is one fixed gain, not a second lossy generation.
     tool(['ffmpeg','-nostdin','-v','error','-n','-i','mix.wav','-af',filt,'-ar','48000','-c:a','pcm_f32le','norm.wav'],tmp)
-    mux(tmp,'norm.wav','anull','film.mp4')
-    final = tmp/'film.mp4'
-    stats = encoded_levels(final)
-    gain = correction(target,float(stats['input_i']),float(stats['input_tp']))
-    if gain is not None and math.isfinite(gain):
-        mux(tmp,'norm.wav',f'volume={gain}dB','adjusted.mp4')
-        (tmp/'adjusted.mp4').replace(final)
-        stats = encoded_levels(final)
-    return stats
+    return finish_sound(tmp,'norm.wav',target,True)
 
 
 def verify_takes(edit,draft):
@@ -493,6 +534,7 @@ def render(edit,draft):
         data = {'width':vid['width'],'height':vid['height'],'seconds':float(info['format']['duration']),
                 'fps':float(Fraction(vid['avg_frame_rate'])),'has_sound':bool(stream(info,'audio')),
                 'integrated_lufs':finite('input_i'),'true_peak_db':finite('input_tp'),'timeline':edit.rows,
+                'loudness_limited_by_peak':stats['loudness_limited_by_peak'],
                 'overlays':edit.data.get('overlays',[]),'captions':edit.data.get('captions',[]),'audio':edit.data['audio']}
         report = tmp/'report.json'
         report.write_text(json.dumps(data,indent=2)+'\n',encoding='utf8',newline='\n')
