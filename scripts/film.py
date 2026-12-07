@@ -459,6 +459,12 @@ def gate_covers(film: Film, gate: str) -> tuple[dict, list[str]]:
         fields, files = {"keeper": data.get("keeper"), "title": data.get("title"), "code": data.get("code"), "brief": data.get("brief")}, [data.get("brief")]
     elif gate == "creative":
         fields, files = creative_fields(film), [data.get("creative")]
+        # Do not add a null field to older films: their approval still covers the same data.
+        for entry, loc in zip(fields['locations'], objects(data, 'locations')):
+            if 'plate_style' in loc:
+                entry['plate_style'] = loc['plate_style']
+                if isinstance(loc['plate_style'], dict):
+                    files.append(loc['plate_style'].get('image'))
     elif gate == "casting":
         fields = {"characters": pick("characters", ("id", "photos", "rights", "bible", "identifying_details"))}
         files = [p for c in chars for p in [*strings(c.get("photos")), c.get("bible")]]

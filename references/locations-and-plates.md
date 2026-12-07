@@ -28,7 +28,7 @@ An empty <place>, photographed as a location reference. <The room, object by obj
 
 Make two takes, pick one, and keep the other as an alternate. To keep a room across versions, attach the earlier plate as a style image at 0.5 to 0.7.
 
-Write the filled prompt to `prompts/plates/<id>.txt` in the film folder. Include the words “no people”. The `creative` gate must pass. Omit `plate_style` from the location for a text-only plate (remove the template example). To use an earlier plate, set `"plate_style": {"image": "plates/earlier.png", "strength": 0.6}`. Use a film-relative file and 0.3 to 1.0, at most two decimals.
+Write the filled prompt to `prompts/plates/<id>.txt` in the film folder. Include the words “no people”. The `creative` gate must pass. Omit `plate_style` from the location for a text-only plate (remove the template example). To use an earlier plate, set `"plate_style": {"image": "plates/earlier.png", "strength": 0.6}`. Use a film-relative file and 0.3 to 1.0, at most two decimals. Adding or removing a style image, editing its contents, or changing its path or strength reopens the creative gate. Show the change to the user and record their fresh creative approval before uploading or quoting.
 
 From the skill folder, set `DSHPROXY_ROOT` to the DSHProxy checkout. Ask before uploading a style image and before sending the prompt for a quote. Run the first two commands. Show the user the prompt, any style image, size, take number, quoted units and balance. Wait for their yes to that charge before the remaining commands. Replace `N` with the quoted take number.
 

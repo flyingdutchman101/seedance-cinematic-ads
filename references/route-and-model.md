@@ -34,7 +34,7 @@ The script now states the draft's length, so the quote covers the whole take. Th
 
 `scripts/image_job.py` uses `seedream-5.5` on `krea` through DSHProxy's `video image` command. Sheets are 3072 x 1024 with two casting photos at 0.8 each. Plates are 1920 x 1080 with no style image or one earlier picture at 0.3 to 1.0. The script sends the exact style addresses returned by `upload krea`, and always sends a seed. Without the image command, use the Krea web app as described in the stage guide.
 
-**Always quote.** On 2026-12-07 a 1920 x 1080 image without a style image was quoted at 14.81 units and charged 14.815. This is one live reading, not a price for every image. The skill's image script itself has run against a stub only.
+**Always quote.** On 2026-12-07 a 1920 x 1080 image without a style image was quoted at 14.81 units and charged 14.815. The skill's image script then made one real character sheet: 3072 x 1024 with two casting photos as style images at 0.8, quoted at 37.78 units and charged 37.7778. These are two live readings, not a price list. Apart from that one sheet the script is tested against a stub.
 
 ## The scene route through the Harness tools
 

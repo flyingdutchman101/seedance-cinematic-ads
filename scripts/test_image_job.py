@@ -21,6 +21,14 @@ exports.run = async (args, emit) => {
  else if (mode==='old') fail('KREA_BAD_REQUEST');
  else if (args[1]==='quote') data={compute_units:14.811,is_estimated:false,available_compute_units:60,affordable:mode!=='poor'};
  else if (args[1]==='submit') {
+   if (mode==='hold') {
+     fs.writeFileSync(path.join(root,'entered'),'');
+     const deadline=Date.now()+20000;
+     while (!fs.existsSync(path.join(root,'release'))) {
+       if (Date.now()>deadline) fail('stub timeout');
+       await new Promise(resolve=>setTimeout(resolve,20));
+     }
+   }
    if (mode==='slow') await new Promise(resolve=>setTimeout(resolve,300));
    if (mode==='unknown') fail('KREA_UNCERTAIN');
    if (mode==='no-code') throw new Error('no reply');
@@ -102,6 +110,7 @@ class ImageTest(Fixture):
                               (False,[]),(False,[('mara_1.jpg','0.63')])):
             if not sheet and styles:
                 self.raw(lambda data:data['locations'][0].update(plate_style={'image':'cast/mara_1.jpg','strength':.63}))
+                self.approve_creative()
             self.invoke('upload',sheet=sheet)
             self.invoke('quote',sheet=sheet)
             self.assertEqual(self.calls()[-1],['image','quote','seedream-5.5','krea',*self.options(sheet,styles,1001)])
@@ -183,6 +192,7 @@ class ImageTest(Fixture):
             self.invoke('quote',sheet=sheet)
             self.assertEqual(self.calls()[-1][-4:-2],['--seed','1002'])
         self.raw(lambda data:data['locations'][0].update(plate_style={'image':'cast/mara_1.jpg','strength':.55}))
+        self.approve_creative()
         self.invoke('quote','--seed','0')
         self.invoke('approve','--take','2','--by','owner: yes')
         self.invoke('submit','--take','2')
@@ -202,7 +212,7 @@ class ImageTest(Fixture):
     def test_send_known_refusal_then_unknown(self):
         self.invoke('quote')
         self.approve()
-        for mode, words in [('refused','VIDEO_OVER_CAP'),('old','cannot generate images'),('unknown','OUTCOME UNKNOWN')]:
+        for mode, words in [('refused','VIDEO_OVER_CAP'),('old','DSHProxy did not accept the image request. Nothing was sent. Quote again.'),('unknown','OUTCOME UNKNOWN')]:
             self.write('proxy/mode.txt',mode)
             self.invoke('submit','--take','1',reject=words)
         self.write('proxy/mode.txt','ok')
@@ -218,6 +228,50 @@ class ImageTest(Fixture):
             results = list(pool.map(lambda _: script('image_job.py',*self.args('submit','--take','1')),range(2)))
         self.assertEqual(sorted(code for code,_ in results),[0,1],results)
         self.assertEqual(len(self.calls()),2)
+
+    def test_submit_held_in_stub_excludes_second_process(self):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        self.invoke('quote')
+        self.approve()
+        self.write('proxy/mode.txt','hold')
+        proxy = Path(self.proxy)
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.invoke,'submit','--take','1')
+            try:
+                deadline = time.monotonic()+15
+                while not (proxy/'entered').exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertTrue((proxy/'entered').exists(),'first submit did not reach stub')
+                self.invoke('submit','--take','1',reject='in progress')
+                self.assertFalse(first.done())
+                self.assertEqual(len([c for c in self.calls() if c[:2]==['image','submit']]),1)
+            finally:
+                (proxy/'release').touch()
+            self.assertIn('Sent once',first.result())
+
+    def test_submit_claim_is_exclusive_independently_of_lock(self):
+        import image_job
+        self.invoke('quote')
+        self.approve()
+        folder = self.takefile('quote.json').parent
+        quote = json.loads((folder/'quote.json').read_text())
+        claim = folder/'submit_started.json'
+        claim.write_bytes(b'prior send')
+        with self.assertRaises(FileExistsError):
+            image_job.submit(folder,self.proxy,quote,quote['request'],1)
+        self.assertEqual(claim.read_bytes(),b'prior send')
+        self.assertEqual(len(self.calls()),1)
+
+    def test_quote_and_approval_show_size_seed_and_units(self):
+        for sheet,size in ((False,'1920x1080'),(True,'3072x1024')):
+            self.invoke('upload',sheet=sheet)
+            quote = self.invoke('quote','--seed','907',sheet=sheet)
+            approval = self.invoke('approve','--take','1','--by','owner: yes',sheet=sheet)
+            for output in (quote,approval):
+                self.assertIn(size,output)
+                self.assertIn('seed 907',output)
+                self.assertIn('14.811 units',output)
 
     def collect(self, sheet, response):
         import contextlib
@@ -250,6 +304,39 @@ class ImageTest(Fixture):
             self.assertEqual(self.calls()[-1],['status','seedream-5.5','krea','image-1'])
             self.assertEqual(json.loads(self.takefile('status.json',sheet).read_text())['status'],'completed')
             self.assertEqual(Path(self.film).read_bytes(),manifest)
+
+    def rejected_body_then_retry(self, body, why, limit=64*1024*1024):
+        from unittest.mock import patch
+        from test_scene_pipeline import image
+        self.invoke('quote')
+        self.approve()
+        self.invoke('submit','--take','1')
+        before = set((self.base/'plates').iterdir())
+        with patch('image_job.MAX_IMAGE_BYTES',limit,create=True):
+            code,out,calls = self.collect(False,body)
+        self.assertEqual(set((self.base/'plates').iterdir()),before,'invalid or temporary file left in plates')
+        self.assertEqual((code,calls),(1,1),out)
+        self.assertIn(why,out)
+        self.assertIn('collect again',out)
+        status = json.loads(self.takefile('status.json').read_text())
+        self.assertNotIn('image',status)
+        src = self.base/'valid.png'
+        image(str(src),'64x48')
+        code,out,calls = self.collect(False,src.read_bytes())
+        self.assertEqual((code,calls),(0,1),out)
+        self.assertEqual((self.base/'plates/kitchen_take1.png').read_bytes(),src.read_bytes())
+
+    def test_html_is_not_published(self):
+        self.rejected_body_then_retry(b'<html>not an image</html>','signature')
+
+    def test_empty_body_is_not_published(self):
+        self.rejected_body_then_retry(b'','empty')
+
+    def test_oversize_body_is_not_published(self):
+        self.rejected_body_then_retry(b'\x89PNG\r\n\x1a\n'+bytes(25),'byte limit',limit=32)
+
+    def test_unmeasurable_picture_is_not_published(self):
+        self.rejected_body_then_retry(b'\x89PNG\r\n\x1a\nnot an image','ffprobe')
 
     def test_collect_http_is_never_fetched(self):
         self.invoke('quote')
@@ -327,6 +414,106 @@ class ImageTest(Fixture):
             claim = self.takefile('quote.json').parents[1]/f'take{number}'/'submit_started.json'
             self.assertEqual(json.loads(claim.read_text()).get('outcome'),'unknown')
         self.assertEqual(len([c for c in self.calls() if c[:2]==['image','submit']]),2)
+
+    def approve_creative(self):
+        code, out = script('film.py','approve',self.film,'creative','--by','owner today: use this style')
+        self.assertEqual(code,0,out)
+
+    def test_creative_approval_covers_optional_style_and_bytes(self):
+        # Fingerprint captured from this no-style fixture on 33a5ed2.
+        self.raw(lambda d: d['approvals']['creative'].update(files='fbdf186ed1fa9ddde1a7eecc989f84ede17d37f20621d8ac9246b9ff1bb7af80'))
+        self.assertEqual(self.status('--require','prompts')[0],0)
+        self.write('cast/room.jpg','first')
+        self.write('cast/other.jpg','first')
+        for change in (lambda: self.raw(lambda d: d['locations'][0].update(plate_style={'image':'cast/room.jpg','strength':.5})),
+                       lambda: self.raw(lambda d: d['locations'][0]['plate_style'].update(strength=.65)),
+                       lambda: self.raw(lambda d: d['locations'][0]['plate_style'].update(image='cast/other.jpg')),
+                       lambda: self.write('cast/other.jpg','different pixels')):
+            change()
+            for gate in ('creative','plates','prompts'):
+                code,out = self.status('--require',gate)
+                self.assertEqual(code,1,out)
+                self.assertIn('changed after the approval',out)
+            self.invoke('quote',reject='creative')
+            self.approve_creative()
+            self.assertEqual(self.status('--require','prompts')[0],0)
+        self.assertEqual(self.calls(),[])
+
+    def test_people_without_no_is_not_empty_plate(self):
+        self.write('prompts/plates/kitchen.txt','People in the room.')
+        self.invoke('quote',reject='no people')
+        self.assertEqual(self.calls(),[])
+
+    def test_moved_quote_for_same_prompt_other_subject_refused(self):
+        import shutil
+        self.manifest['locations'].append({**self.manifest['locations'][0],'id':'annex'})
+        self.save()
+        self.write('prompts/plates/annex.txt',self.plate)
+        self.invoke('quote')
+        old = self.takefile('quote.json').parent
+        new = self.base/'runs/_plates/annex/take1'
+        shutil.copytree(old,new)
+        code,out = script('image_job.py','approve','--plate','annex','--film',self.film,
+                          '--dshproxy',self.proxy,'--take','1','--by','owner: yes')
+        self.assertEqual(code,1,out)
+        self.assertIn('changed',out)
+        self.assertFalse((new/'approval.json').exists())
+
+    def test_http_redirect_is_not_followed(self):
+        import io
+        import urllib.request
+        from email.message import Message
+        from unittest.mock import patch
+        import image_job
+        headers = Message()
+        headers['Location'] = 'http://example.invalid/insecure'
+        redirect = urllib.response.addinfourl(io.BytesIO(),headers,'https://example.invalid/start',302)
+        redirect.msg = 'Found'
+        cleartext = urllib.response.addinfourl(io.BytesIO(),Message(),'http://example.invalid/insecure',200)
+        cleartext.msg = 'OK'
+        with patch.object(urllib.request.HTTPSHandler,'https_open',return_value=redirect), \
+             patch.object(urllib.request.HTTPHandler,'http_open',return_value=cleartext) as insecure:
+            with self.assertRaisesRegex(image_job.Stop,'https'):
+                image_job.save_image('https://example.invalid/start', self.base/'no.png')
+            insecure.assert_not_called()
+        self.assertFalse((self.base/'no.png').exists())
+
+    def test_old_quote_refused_at_approve_and_submit(self):
+        self.invoke('quote')
+        self.approve()
+        for name,key in [('quote.json','at'),('approval.json','quote_at')]:
+            path = self.takefile(name)
+            record = json.loads(path.read_text())
+            record[key] = '2000-01-01T00:00:00+00:00'
+            path.write_text(json.dumps(record))
+        self.invoke('approve','--take','1','--by','owner: yes',reject='expired')
+        self.invoke('submit','--take','1',reject='expired')
+        self.assertEqual(len(self.calls()),1)
+
+    def test_cached_upload_non_krea_address_rejected(self):
+        self.invoke('upload',sheet=True)
+        path = self.base/'runs/uploads.json'
+        record = json.loads(path.read_text())
+        record[hashlib.sha256(b'x').hexdigest()]['url'] = 'https://other.invalid/style'
+        path.write_text(json.dumps(record))
+        self.invoke('quote',sheet=True,reject='address')
+        self.assertEqual(len(self.calls()),2)
+
+    def test_publish_collision_keeps_existing_picture(self):
+        import io
+        from unittest.mock import patch
+        import image_job
+        from test_scene_pipeline import image
+        source = self.base/'download.png'
+        image(str(source),'64x48')
+        original = (self.base/'plates/kitchen.png').read_bytes()
+        target = self.base/'collision.png'
+        def download(*args, **kwargs):
+            target.write_bytes(original)  # Another creator after the existence check.
+            return io.BytesIO(source.read_bytes())
+        with patch('urllib.request.OpenerDirector.open',side_effect=download):
+            self.assertEqual(image_job.save_image('https://example.invalid/a',target),(1920,1080))
+        self.assertEqual(target.read_bytes(),original)
 
     def test_bad_plate_style_blocks_creative(self):
         for style in ([], {'image': 1, 'strength': .5}, {'image': '../outside', 'strength': .5},

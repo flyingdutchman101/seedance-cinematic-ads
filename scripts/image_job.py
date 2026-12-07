@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import shutil
+from http.client import HTTPException
 import tempfile
 import urllib.parse
 import urllib.request
@@ -131,9 +131,15 @@ def fingerprint(req):
     return hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
 
 
-def refused(reply):
+def image_details(req):
+    return f"{req['width']}x{req['height']}, seed {req['seed']}"
+
+
+def refused(reply, *, submitted=False):
     code = reply.get('code')
     if code == 'KREA_BAD_REQUEST':
+        if submitted:
+            raise Stop('DSHProxy did not accept the image request. Nothing was sent. Quote again.')
         raise Stop('This DSHProxy cannot generate images or rejected the image command. Nothing was sent. Make the picture by hand as the stage guide describes.')
     raise Stop(f'Not sent ({code}): {reply.get("message")}. Nothing was charged.')
 
@@ -152,7 +158,7 @@ def quote(subject, root, body, styles, seed):
               'fingerprint': fingerprint(req), 'units': data['compute_units'], 'affordable': data['affordable'],
               'estimated': data['is_estimated'], 'available_units': data['available_compute_units']}
     jobs.write_json(folder/'quote.json', record)
-    print(f"{subject.id} take {number}: {record['units']} units ({'estimated' if record['estimated'] else 'quoted'}); "
+    print(f"{subject.id} take {number}: {image_details(req)}, {record['units']} units ({'estimated' if record['estimated'] else 'quoted'}); "
           f"{record['available_units']} available; affordable: {record['affordable']}. Show the quote and ask before approve.")
 
 
@@ -218,7 +224,7 @@ def execute(args, subject):
             raise Stop('Record who approved, when, and their words.')
         jobs.write_json(folder/'approval.json', {'by': args.by.strip(), 'at': jobs.now(), 'take': args.take,
                         'quote_at': q['at'], 'fingerprint': q['fingerprint'], 'units': q['units']})
-        print(f"Approval recorded for {subject.id} take {args.take}, {q['units']} units. Run submit once.")
+        print(f"Approval recorded for {subject.id} take {args.take}, {image_details(req)}, {q['units']} units. Run submit once.")
         return
     submit(folder, root, q, req, args.take)
 
@@ -241,7 +247,7 @@ def submit(folder, root, q, req, number):
     reply = jobs.bridge(root, command, timeout=240)
     if isinstance(reply, dict) and reply.get('ok') is False and reply.get('code') in jobs.NOT_SENT:
         claim.unlink()
-        refused(reply)
+        refused(reply, submitted=True)
     data = reply.get('data') if isinstance(reply, dict) and reply.get('ok') is True else None
     if not isinstance(data, dict) or not film.words_of(data.get('id')) or not film.words_of(data.get('status')):
         jobs.write_json(claim, {**started, 'outcome': 'unknown', 'code': reply.get('code') if isinstance(reply, dict) else None})
@@ -262,22 +268,50 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+MAX_IMAGE_BYTES = 64 * 1024 * 1024
+
+
+def verified_size(path):
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise Stop('The image exceeds the byte limit. Check the output and run collect again.')
+    with path.open('rb') as handle:
+        sig = handle.read(12)
+    if not sig:
+        raise Stop('The image is empty. Run collect again.')
+    if not (sig.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff')) or sig[:4] == b'RIFF' and sig[8:12] == b'WEBP'):
+        raise Stop('No PNG, JPEG or WebP signature. Check the output and run collect again.')
+    size = film.image_size(str(path))
+    if size is None or min(size) <= 0:
+        raise Stop('ffprobe could not measure a positive width and height. Run collect again.')
+    return size
+
+
 def save_image(url, target):
     require_https(url)
     if target.exists():
         print(f'{target.name} already exists. Not overwritten.')
-        return
+        return verified_size(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
         part = Path(tmp.name)
     try:
         with urllib.request.build_opener(SecureRedirect()).open(url, timeout=300) as response, part.open('wb') as out:
-            shutil.copyfileobj(response, out)
-        # Publish only complete bytes; even a concurrent creator wins over this download.
+            total = 0
+            while chunk := response.read(min(1 << 20, MAX_IMAGE_BYTES + 1 - total)):
+                total += len(chunk)
+                if total > MAX_IMAGE_BYTES:
+                    raise Stop('The image exceeds the byte limit. Check the output and run collect again.')
+                out.write(chunk)
+        size = verified_size(part)
+        # Publish only verified bytes; even a concurrent creator wins over this download.
         try:
             os.link(part, target)
         except FileExistsError:
             print(f'{target.name} already exists. Not overwritten.')
+            return verified_size(target)
+        return size
+    except (OSError, HTTPException) as error:
+        raise Stop(f'The image could not be saved ({error}). Run collect again.') from None
     finally:
         part.unlink(missing_ok=True)
 
@@ -302,10 +336,7 @@ def collect(subject, root, number):
         return
     name = f'{subject.kind}/{subject.id}_take{number}.png'
     target = contained(subject.movie, name)
-    save_image(data.get('outputUrl'), target)
-    size = film.image_size(str(target))
-    if size is None:
-        raise Stop(f'{name} is saved, but ffprobe could not measure it. Inspect the file before choosing it.')
+    size = save_image(data.get('outputUrl'), target)
     print(f'{name}: measured {size[0]}x{size[1]}.')
     if size != subject.size:
         print(f'Wrong size: requested {subject.size[0]}x{subject.size[1]}.')
