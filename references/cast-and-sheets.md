@@ -76,7 +76,25 @@ Every scene prompt declares it the same way:
 
 The description repeats what the sheet shows. The sheet alone drifts; the words alone invent; together they hold.
 
+## Voice reference
+
+A sheet tells the model which face to draw, not which voice to use. Leave `voice` out of the character until you have a recording you may use. A generated character's first good speaking take decides the voice: the recording preserves the voice that take invented. Pick a stretch with clear speech from just that character, not music or a second speaker.
+
+```text
+python scripts/voice_reference.py cut --film <film.json> --character cook --clip clips/first.mp4 --from 1 --to 3.5
+```
+
+The clip path is relative to the film folder. The script prints the words it heard and saves a numbered WAV. It never edits the manifest. Play the recording to the user and ask: **Is this the voice to use for this character?** If yes, add the field it printed to that character, for example:
+
+```json
+"voice": {"audio": "voices/cook_1.wav", "from": "First kitchen take, 1 to 3.5 seconds"}
+```
+
+Run `python scripts/voice_reference.py check --film <film.json> --character cook` to see the duration, size and transcript. Adding or changing the field or the recording reopens the sheets gate. Record a fresh sheets approval only after the user has listened. Ask before uploading the recording. Each scene referencing this character now sends that voice; update its prompt before quoting.
+
+Krea publishes no audio reference limits. The model maker specifies WAV or MP3, 2–30 seconds and at most 15 MB per recording. A scene may send up to three distinct recordings, at most 30 seconds in total.
+
 ## What is not established
 
 - How many scenes a sheet holds a face across has not been measured; our first film used one scene per character.
-- A voice does not carry between takes. Seedance accepts a reference video for voice; that is untested here and the scripts do not send one.
+- Whether the generated speech matches the reference voice is unestablished. Nobody has listened to the trial yet; a transcript does not measure voice likeness.

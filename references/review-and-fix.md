@@ -4,14 +4,14 @@
 
 Every paid step follows the same five commands. Nothing here is skipped or reordered; the scripts refuse.
 
-1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images to their Krea workspace and `quote` sends the prompt to Krea (only the draft job id, resolution and length for a finish).
+1. ✋ **Ask before the first upload and the first quote of a film.** Both are free, but `upload` sends the user's images and any selected voice recordings to their Krea workspace and `quote` sends the prompt to Krea (only the draft job id, resolution and length for a finish).
 2. `scene_job.py upload` puts the scene's sheet and plate in the Krea workspace. It needs the `plates` gate.
 3. `scene_job.py quote --draft` (for the keeper flags, see below) asks Krea what the take costs. It needs the `prompts` gate.
 4. ✋ **Show the user the quote and the take:** scene, seconds, draft or resolution, units, balance. Wait for their answer.
 5. `scene_job.py approve --by "<who, when, their words>"` records that answer, bound to this quote. Run it only after the user said yes to this quote, and write their words. A changed prompt, reference or setting, or a new quote, cancels it.
 6. `scene_job.py submit` sends the take once, with the quote as the spending cap. It refuses while an earlier paid take is not yet collected and reviewed. `scene_job.py collect` waits and saves the clip under `clips/`.
 
-**With the Harness tools.** When the tools support the chosen keeper and `video_upload` is available, steps 2 to 6 are tool calls instead: `video_upload`, `video_quote`, `video_submit`, `video_status` (`route-and-model.md`, "The scene route through the Harness tools"). The tools ask the user themselves, so steps 1, 4 and 5 fall away; the gates, the one-take-at-a-time order and the review do not.
+**With the Harness tools.** For scenes without voice references, when the tools support the chosen keeper and `video_upload` is available, steps 2 to 6 are tool calls instead: `video_upload`, `video_quote`, `video_submit`, `video_status` (`route-and-model.md`, "The scene route through the Harness tools"). The tools ask the user themselves, so steps 1, 4 and 5 fall away; the gates, the one-take-at-a-time order and the review do not.
 
 If `submit` prints **OUTCOME UNKNOWN**, the take is closed. Do not try again; ask the user to check their Krea history, and write what they found into `outcome.txt` in the take's folder. A new take needs a new quote and a new approval.
 
@@ -39,6 +39,7 @@ It writes the contact sheet, a still from each shot, the last frame, the measure
 1. Read the **flags**: length, cuts that moved or were not asked for, seconds with almost no movement, missing audio.
 2. Look at `sheet.jpg`, the stills and `last.png` with the image tool, the character sheet and the plate beside them. If the tool's result says an image was omitted or could not be shown, you have not seen it: read it again before answering anything. Two reviews were once written from the measurements alone this way, and six of their answers were wrong.
 3. Read **Heard (a machine's transcript)**. With the local model, the review lists speech segments by clip time. Longer lines get first choice of the words; ties follow script order. Results are listed in script order. A transcript word can serve only one line. A line may cross one pause: the next segment must start less than 1.5 seconds after the first ends. **Heard** means at least 80% matched in order within twice the line's word count. A wider match, or one below 80%, is **partly heard** if at least half the words matched. Otherwise the line is **not heard**. Numbers such as “twenty five”, “twenty-five” and “25” match. If the normalised word list disagrees with the segment text, the review reports no transcript. Adjacent single-letter words such as “I” and “a” can be mistaken for spelled letters. These are starting thresholds, not accuracy estimates. Each line is timed from its first matched word. Look for leftover words (even fillers), lines in another order, and starts more than 0.75 seconds early or late. The names come from the script, not the audio. The model can invent words even when nobody speaks. Listen to the flagged passages, or to the whole take if there is no transcript.
+   With a voice reference, compare the transcript with the new line and the recording: did the take say the prompt's words or repeat the old ones? Play the recording and take to the user. **Only the user's ear judges whether the voice matches. The script does not measure it.**
 4. Answer every `Answer:` line in `review.md`. For speech, listen, or ask the user to; write who listened. A transcript never answers a question or passes a take.
 5. Write the `Verdict:` line: use whole, use from a to b seconds, retake with the one sentence to change, or drop.
 6. Add an entry to `findings.md`, for good takes as well as bad.

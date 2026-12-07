@@ -18,6 +18,7 @@
    "rights": "",
    "bible": "characters/<id>.md",
    "identifying_details": ["", ""],
+   "voice": {"audio": "voices/<id>_1.wav", "from": "Optional: remove the voice field until a recording is picked."},
    "sheet": "sheets/<id>.png",
    "sheet_padded": "sheets/<id>_2.4x1.png"
   }

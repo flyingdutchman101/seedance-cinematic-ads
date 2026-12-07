@@ -38,6 +38,14 @@ A scene with one continuous shot uses `THE TAKE · 0.0–N s · ...` in place of
 - **Spell how a name is said** once, outside quotes: CRM said as three letters, see, ar, em.
 - **First frame before speech, mouth closed.** A take that opens mid-word comes back out of sync (F27).
 
+**Voice references.** In ACTIVE REFERENCES, name each recording in the order of the scene's character references, skipping plates and characters without a voice. The first recording is `@Audio1` regardless of its sheet's image number. For example:
+
+```text
+@Audio1 is a recording of the cook's voice: give her speech that voice, its pitch and its accent; do not reuse the words of the recording.
+```
+
+Keep the **new** line to speak in quotation marks in its timed segment and in DIALOGUE. Do not quote the recording's words. Use no audio tags when the scene sends no recording.
+
 ## Acting
 
 Write each person as four things: a **motive** with a deadline ("her boss walks into the client meeting in five minutes"), a **goal** toward the other person, an **obstacle**, and a **tactic** the body carries out. Then:

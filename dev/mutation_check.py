@@ -25,7 +25,35 @@ CASTING = 'fields = {"characters": pick("characters", ("id", "photos", "rights",
 R, A = "review_clip.py", "assemble.py"
 I = 'image_job.py'
 T = 'motion.py'
+V = 'voice_reference.py'
 M = [
+ # ---- voice references: local media, approval and the actual scene command ----
+ ('V01 allow short reference', V, '2 <= duration <= 30','0 <= duration <= 30'),
+ ('V02 allow long reference', V, '2 <= duration <= 30','2 <= duration <= 60'),
+ ('V03 allow video tracks', V, " or 'video' in streams", ''),
+ ('V04 allow oversized reference', V, 'if size > MAX_BYTES:', 'if False:'),
+ ('V05 allow misleading extension', V, "if path.suffix.lower() not in ('.wav', '.mp3'):", 'if False:'),
+ ('V06 allow a short cut', V, '2 <= end-start <= 30','1 <= end-start <= 30'),
+ ('V07 allow a long cut', V, '2 <= end-start <= 30','2 <= end-start <= 60'),
+ ('V08 allow negative start', V, 'start < 0 or end > duration','end > duration'),
+ ('V09 accept a truncated stretch', V, 'start < 0 or end > duration','start < 0'),
+ ('V10 keep cuts without words', V, 'target.unlink(); raise','raise'),
+ ('V11 wrong sample rate', V, 'wav.setparams((1,2,44100','wav.setparams((1,2,22050'),
+ ('V12 omit voice from sheets fields', G, "entry['voice'] = char['voice']", 'pass'),
+ ('V13 omit voice bytes from sheets approval', G, '                    files.append(name)', '                    pass'),
+ ('V14 allow four voices', J, 'if len(found) > 3:', 'if len(found) > 4:'),
+ ('V15 ignore total voice duration', J, 'if total > 30:', 'if False:'),
+ ('V16 omit voice upload hash', J, "['--sha256', digest] if (label, path) in audio else []", '[]'),
+ ('V17 reverse audio order', J, 'for ident, path in voice_files(movie, scene):', 'for ident, path in reversed(voice_files(movie, scene)):'),
+ ('V18 omit voice URL from approval', J, 'list(r) for r in references', "([r.digest, r.character] if isinstance(r, AudioRef) else list(r)) for r in references"),
+ ('V19 omit voice bytes from approval', J, 'list(r) for r in references', "([r.url, r.character] if isinstance(r, AudioRef) else list(r)) for r in references"),
+ ('V20 accept missing voice tags', J, 'if needed - named:', 'if False:'),
+ ('V21 accept unbound voice tags', J, 'if named - needed:', 'if False:'),
+ ('V22 ignore voice capability', J, "if '--reference-audio' not in handle.read():", 'if False:'),
+ ('V23 ignore malformed audio tags', L, r"r'@\s*audio\w*'", r"r'@\s*audio[1-3]+'"),
+ ('V26 misdiagnose malformed tags as gaps', L, "r'@Audio[1-3]'", r"r'@Audio\w+'"),
+ ('V24 allow gaps in audio tags', L, 'elif audio and set(audio) !=', 'elif False and set(audio) !='),
+ ('V25 send duplicate audio URL', J, 'if url in audio_urls:', 'if False:'),
  ("M29 lose exclusive send lock", T, "locks.enter_context(exclusive(edit.record('.motion.lock')))", 'pass'),
  ("M30 consume final output name for the download", T, ' or path == edit.output:', ':'),
  ("M31 retry an archived unknown create", T, "and r['outcome'] == 'unknown' for r in history[:-1]", "and False for r in history[:-1]"),
@@ -395,10 +423,12 @@ def main() -> int:
             shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__", ".git"))
             copies.put(copy)
         first = copies.get()
-        def suite(file):
+        def suite(name, file):
+            if name.startswith('V'):
+                return 'test_voice_reference.py'
             return {A: 'test_assemble.py', I: 'test_image_job.py', T: 'test_motion.py'}.get(file, 'test_scene_pipeline.py')
 
-        for tests in sorted({suite(file) for _, file, _, _ in chosen}):
+        for tests in sorted({suite(name, file) for name, file, _, _ in chosen}):
             passed, failing = run_tests(first, suite=tests)
             if not passed:
                 print(f"The tests fail before any change ({failing}); nothing to learn from mutants.")
@@ -419,12 +449,12 @@ def main() -> int:
                         handle.write(original.replace(find, replace))
                     first_case = MOTION_FIRST.get(name.split()[0]) if file == T else None
                     if first_case:
-                        passed, failing = run_tests(copy, first_case, suite=suite(file))
+                        passed, failing = run_tests(copy, first_case, suite=suite(name, file))
                         if not passed and '(AssertionError:' not in failing:
                             return name, f'SETUP ERROR (no assertion failure in {first_case})'
-                        if passed: passed, failing = run_tests(copy, suite=suite(file))
+                        if passed: passed, failing = run_tests(copy, suite=suite(name, file))
                     else:
-                        passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy, suite=suite(file))
+                        passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy, suite=suite(name, file))
                 finally:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original)

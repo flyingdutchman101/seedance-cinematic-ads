@@ -37,6 +37,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import voice_reference  # noqa: E402
 import lint_prompt  # noqa: E402
 import scenefile  # noqa: E402
 
@@ -341,6 +342,11 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
     # ---- sheets ----
     for c in characters:
         who = c.get("id", "?")
+        if 'voice' in c:
+            try:
+                voice_reference.inspect_voice(film, c)
+            except (ValueError, OSError) as error:
+                out['sheets'].append(f'{who}: {error}')
         if not film.exists(c.get("sheet")):
             out["sheets"].append(f"{who}: the character sheet is missing")
         padded = film.file(c.get("sheet_padded"))
@@ -471,6 +477,16 @@ def gate_covers(film: Film, gate: str) -> tuple[dict, list[str]]:
     elif gate == "sheets":
         fields = {"characters": pick("characters", ("id", "sheet", "sheet_padded"))}
         files = [p for c in chars for p in (c.get("sheet"), c.get("sheet_padded"))]
+        for entry, char in zip(fields['characters'], chars):
+            if 'voice' in char:
+                entry['voice'] = char['voice']
+                if isinstance(char['voice'], dict):
+                    name = char['voice'].get('audio')
+                    try:
+                        voice_reference.contained(film, name)
+                    except (OSError, ValueError):
+                        continue
+                    files.append(name)
     elif gate == "plates":
         fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}
         files = [loc.get("plate") for loc in objects(data, "locations")]

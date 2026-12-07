@@ -32,6 +32,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,10 +40,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from decimal import ROUND_CEILING, Decimal
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import film as gates  # noqa: E402
 import scenefile  # noqa: E402
+import voice_reference  # noqa: E402
 
 MODEL, ROUTE = "seedance-2.5", "krea"
 BAD_JOB = "The take's record does not describe a job this script makes. Nothing was sent."
@@ -147,13 +150,47 @@ def uploaded(movie) -> dict:
     return read_json(path) if os.path.isfile(path) else {}
 
 
+class AudioRef(NamedTuple):
+    url: str
+    digest: str
+    character: str
+
+
+def voice_files(movie, scene):
+    """Resolve voices in scene reference order, not casting or dialogue order."""
+    found = []
+    total = Decimal(0)
+    for ref in gates.refs_of(scene):
+        kind, _, ident = ref.partition(':')
+        actor = movie.character(ident) if kind == 'character' else None
+        if not actor or 'voice' not in actor:
+            continue
+        try:
+            path, seconds, _ = voice_reference.inspect_voice(movie, actor)
+        except (ValueError, OSError) as error:
+            raise Stop(f'{ident}: {error}') from None
+        found.append((ident, str(path)))
+        total += seconds
+    if len(found) > 3:
+        raise Stop(f"{scene['id']}: choose at most three voice references.")
+    if total > 30:
+        raise Stop(f"{scene['id']}: shorten the voice references to 30 seconds in total.")
+    return found
+
+
+def require_audio_support(root):
+    with open(os.path.join(root, 'src', 'video', 'command.js'), encoding='utf-8') as handle:
+        if '--reference-audio' not in handle.read():
+            raise Stop('This DSHProxy cannot send a voice reference. Update it or remove the voice keys and approve the sheets gate again.')
+
+
 def reference_urls(movie, scene) -> list[str]:
     """The uploaded URL of each reference of a scene, in order; refuses when one is missing or stale."""
-    return [url for url, _ in references_of(movie, scene)]
+    return [ref[0] for ref in references_of(movie, scene)]
 
 
-def references_of(movie, scene) -> list[tuple[str, str]]:
-    """(uploaded URL, content hash) of each reference of a scene, in order; refuses when one is missing or stale."""
+def references_of(movie, scene) -> list[tuple[str, str] | AudioRef]:
+    """Image (URL, hash) pairs, then voice (URL, hash, character) triples for the fingerprint."""
     known, urls = uploaded(movie), []
     for label, path in movie.reference_files(scene):
         if not path or not os.path.isfile(path):
@@ -163,6 +200,16 @@ def references_of(movie, scene) -> list[tuple[str, str]]:
         if not entry:
             raise Stop(f"{os.path.basename(path)} ({label}) is not uploaded, or changed since it was. Run: scene_job.py upload --film ... --scene {scene['id']}")
         urls.append((entry["url"], digest))
+    audio_urls = set()
+    for ident, path in voice_files(movie, scene):
+        digest = sha256_file(path)
+        if digest not in known:
+            raise Stop(f'{ident}: the voice is not uploaded or changed. Run upload again.')
+        url = known[digest]['url']
+        if url in audio_urls:
+            raise Stop('Choose a different voice recording for each character. An audio address can be used only once.')
+        audio_urls.add(url)
+        urls.append(AudioRef(url, digest, ident))
     return urls
 
 
@@ -242,8 +289,8 @@ def job_options(movie, scene, settings, body, refs) -> list[str]:
     if kind == 'finish':
         return ["--finish", settings["finish"]["job_id"], "--resolution", settings["resolution"], "--duration", str(int(scene["seconds"]))]
     options = ["--duration", str(int(scene["seconds"]))]
-    for url, _ in refs:
-        options += ["--reference", url]
+    for ref in refs:
+        options += ['--reference-audio' if isinstance(ref, AudioRef) else '--reference', ref[0]]
     options += ["--draft"] if kind == "draft" else ["--resolution", settings["resolution"]]
     return options
 
@@ -253,7 +300,7 @@ def prompt_body(movie, scene) -> str:
         return scenefile.split(handle.read())[1]
 
 
-def fingerprint(body: str, references: list[tuple[str, str]], settings: dict, seconds) -> str:
+def fingerprint(body: str, references: list[tuple[str, str] | AudioRef], settings: dict, seconds) -> str:
     """What a quote and an approval are bound to: the prompt text, each reference's address and content, the settings and the length."""
     return hashlib.sha256(json.dumps([body, [list(r) for r in references], settings, seconds], sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -265,16 +312,20 @@ def cmd_upload(args) -> int:
         raise Stop(f"Nothing uploaded: {blocked}")
     root = dshproxy_root(args)
     scenes = [scene] if scene else movie.data.get("scenes", [])
+    voices = [voice_files(movie, item) for item in scenes]
+    if any(voices):
+        require_audio_support(root)
     known = uploaded(movie)
-    for item in scenes:
-        for label, path in movie.reference_files(item):
+    for item, audio in zip(scenes, voices):
+        for label, path in movie.reference_files(item) + audio:
             if not path or not os.path.isfile(path):
                 raise Stop(f"The reference {label} of {item['id']} has no file on disk.")
             digest = sha256_file(path)
             if digest in known:
                 print(f"already uploaded: {os.path.basename(path)}")
                 continue
-            answer = bridge(root, ["upload", ROUTE, os.path.abspath(path)])
+            proof = ['--sha256', digest] if (label, path) in audio else []
+            answer = bridge(root, ["upload", ROUTE, os.path.abspath(path), *proof])
             if not answer.get("ok"):
                 raise Stop(f"Upload of {os.path.basename(path)} was refused ({answer.get('code')}): {answer.get('message')}")
             known[digest] = {"file": os.path.relpath(path, movie.root), "url": answer["data"]["assetUrl"], "at": now()}
@@ -285,6 +336,7 @@ def cmd_upload(args) -> int:
 
 def cmd_quote(args) -> int:
     movie, scene = load(args)
+    voices = voice_files(movie, scene)
     blocked = gates.first_blocked(movie, "prompts", scene["id"])
     if blocked:
         raise Stop(f"No quote: {blocked}")
@@ -292,6 +344,14 @@ def cmd_quote(args) -> int:
     if args.draft and args.from_take is not None:
         raise Stop('Use --from-take only for a keeper, not with --draft.')
     body = prompt_body(movie, scene)
+    if voices and args.from_take is None:
+        require_audio_support(root)
+    named = set(re.findall(r'@Audio\d+', body))
+    needed = {f'@Audio{i}' for i in range(1, len(voices)+1)}
+    if needed - named:
+        raise Stop(f"Add {', '.join(sorted(needed - named))} to the prompt and say whose voice each is.")
+    if named - needed:
+        raise Stop(f"Remove {', '.join(sorted(named - needed))} from the prompt; no voice is sent for it.")
     try:
         refs = references_of(movie, scene)
     except Stop as stop:
@@ -299,7 +359,7 @@ def cmd_quote(args) -> int:
             raise Stop(f'{stop} If the scene changed, draft again.') from None
         raise
     settings = {'draft': True} if args.draft else keeper_settings(movie, scene, args.resolution, args.from_take, body, refs)
-    urls = [url for url, _ in refs]
+    urls = [ref[0] for ref in refs]
     takes = movie.takes(scene["id"])
     open_take = next((n for n, folder in takes if not closed(folder)), None)
     number = open_take if open_take is not None else (takes[-1][0] + 1 if takes else 1)
@@ -344,7 +404,7 @@ def checked_quote(movie, scene, number: int) -> tuple[dict, str, list[str], list
         raise Stop("The prompt, the references or the settings changed since the quote. Quote again and ask again.")
     if not isinstance(quote.get("units"), (int, float)) or quote["units"] <= 0 or quote.get("affordable") is not True:
         raise Stop("The quote has no usable amount, or the balance does not cover it.")
-    return quote, body, options, [url for url, _ in refs]
+    return quote, body, options, [ref[0] for ref in refs]
 
 
 def quote_time(quote):
@@ -412,6 +472,8 @@ def cmd_submit(args) -> int:
         if pending:
             raise Stop("Not sent: collect and review what was already paid for first: " + "; ".join(pending))
         root = dshproxy_root(args)
+        if '--reference-audio' in options:
+            require_audio_support(root)
     except Stop:
         os.remove(claim)        # nothing was sent; the take stays open
         raise

@@ -85,6 +85,12 @@ Finding: <new F-number, or which F or T it confirms or contradicts>
 
 ## Entries
 
+### Voice reference / one draft — 2026-12-07
+
+A five-second draft with one sheet was quoted at 380.33 units both with and without a reference recording. One draft was made through DSHProxy's command line directly, not through the skill scripts. It included the sheet and a 2.1-second WAV of the character's earlier line. It was charged exactly the quoted amount. The prompt said: `@Audio1 is a recording of her voice: give her speech that voice, its pitch and its accent; do not reuse the words of the recording.` The machine transcript heard the new line, with one extra word before it, not the recording's words. Nobody has listened yet. Whether the voices match is not established; the skill has no measure of a voice.
+
+Krea publishes no audio reference limits. The maker specifies WAV or MP3, 2–30 seconds each, at most 30 seconds combined, up to 15 MB each. Tags follow upload option order, starting at `@Audio1`.
+
 ### Film 1 / office scene / take 1 — 2026-12-04
 Prompt: not published (9,965 bytes), sent with two reference images: a character sheet and an office plate.
 Written under version 1 of this skill, which had only the text-only route: this take was not made through `video_submit`. It is a 10 s Seedance 2.5 scene at 720p with reference images and three written segments, sent through the DSHProxy command line, because the film needs the same character and the same flow as its earlier cut. Only the look guidance of the skill was used: one motivated light source, a named palette, lens and grain as described results, worn surfaces, no placeholder words.
@@ -108,3 +114,9 @@ Seven five-second 480p drafts through `scene_job.py`, one reference each (the ch
 | two-colour | All actions; she is small in frame; an invented bowl on the divider; the colleague's cheek seen | Partly: blue room and orange lamp, little warm light on her | lighting comparison only |
 
 Finding: F29 to F34. Supports F17's fix: with no light source named, none was drawn in `window-side`.
+
+### Motion export / one run — 2026-12-07
+
+One export was run through `scripts/motion.py`: seven five-second clips with one caption each, 35 seconds, 1280 x 720 at 24 frames a second, exported at `720p`. The job completed within 15 seconds. The picture had 838 frames, the number built. The finished file carries that picture stream unchanged, with the sound mixed locally. The balance was read before the send, right after it, and seven times over the next five and a half minutes: it did not move. A paid draft on the same day was charged within about three minutes of its send.
+
+What this does not show: the price of an export at another size or length, or on another plan. An export still cannot be quoted. Keep asking the user before each one and keep reading the balance before and after.
