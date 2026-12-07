@@ -264,7 +264,7 @@ def check(edit, root):
     save(store,rec)
     print(f'Look at {sheet}. '+('Ask before export.' if clean else 'Fix the issues and run check again.'))
     if clean and advice:
-        print(f'{timing_summary(len(advice))}; this is usual for captions timed to speech. Look at the contact sheet and decide whether to accept the timing; if accepted, export needs --accept-caption-timing.')
+        print(f'{timing_summary(len(advice))}; this is usual for captions timed to speech. Look at the contact sheet and ask the user whether to accept the timing; if accepted, export needs --accept-caption-timing.')
 
 
 def reviewed(edit):
@@ -289,9 +289,11 @@ def balance(root):
     return total
 
 
-def require_timing_acceptance(advice, accepted):
+def require_timing_acceptance(advice, accepted, by):
     if advice and not accepted:
         raise Stop(f'{timing_summary(len(advice))}. Look at the contact sheet; if the user accepts the timing, run export again with --accept-caption-timing.')
+    if advice and not re.search(r'\bcaption\b', by, re.I):
+        raise Stop("The user's words must say that they accept the caption timing; include the word 'caption' in --by.")
 
 
 def export(edit, root, args):
@@ -300,7 +302,9 @@ def export(edit, root, args):
     if checked.get('clean') is not True or checked.get('revision') != rec['revision']:
         raise Stop('Run check and look at a clean sheet for the current revision before exporting.')
     recorded_advice = checked.get('caption_timing_advice', [])
-    require_timing_acceptance(recorded_advice, args.accept_caption_timing)
+    if not isinstance(recorded_advice, list):
+        raise Stop('The recorded caption timing advice is not a list. Run check again.')
+    require_timing_acceptance(recorded_advice, args.accept_caption_timing, args.by)
     reviewed(edit)
     by = ' '.join(args.by.split())
     words = {w for w in re.findall(r'[^\W_]+', by.casefold()) if any(c.isalpha() for c in w)}
@@ -317,12 +321,16 @@ def export(edit, root, args):
     live_advice, blocking = caption_lint(result['issues'])
     if blocking:
         raise Stop('The latest lint has a warning or error. Resolve it and run check again.')
-    require_timing_acceptance(live_advice, args.accept_caption_timing)
+    require_timing_acceptance(live_advice, args.accept_caption_timing, by)
     row = dict(outcome='unknown', revision=result['revision'], project=rec['project'], at=jobs.now(), size=args.size, by=by, before=before)
     if live_advice or recorded_advice:
         row['accepted_caption_timing'] = live_advice
-        count = len(live_advice or recorded_advice)
-        print(f"Caption timing was accepted against Krea's advice for {count} caption{'s' if count != 1 else ''}.")
+        row['recorded_caption_timing'] = recorded_advice
+        earlier, latest = len(recorded_advice), len(live_advice)
+        if earlier == latest:
+            print(f"Caption timing was accepted against Krea's advice for {latest} caption{'s' if latest != 1 else ''}.")
+        else:
+            print(f"Caption timing was accepted against Krea's advice: {earlier} in the check, {latest} in the read just before the send.")
     exports.append(row)
     save(store,rec)  # Under the exclusive lock: a crash here closes this attempt rather than resending.
     print(f'An export cannot be quoted. Nothing limits its cost except the balance ({before:g} units). The balance before is recorded and compared after. The export is not pinned to this revision; someone editing the project now could change the exported picture.',flush=True)
