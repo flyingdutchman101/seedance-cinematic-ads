@@ -12,6 +12,7 @@ import tempfile
 import assemble
 import scene_job as jobs
 from scene_job import Stop
+from image_job import style_address
 
 
 def save(path, data):
@@ -66,16 +67,21 @@ def assets(edit, root=None):
                 raise Stop(f'{name} has no current upload. Ask before running upload.')
             data = call(root, ['upload', 'krea', str(path), '--sha256', digest])
             known[name] = entry = {'sha256': digest, 'url': data['assetUrl']}
+            result[name] = style_address(entry['url'])
             save(cache, known)
-        if not isinstance(entry['url'], str) or not entry['url'].startswith('https://'):
-            raise Stop('Check the upload record for a missing asset address.')
-        result[name] = entry['url']
+        else:
+            result[name] = style_address(entry['url'])
     return result
 
 
 def document(edit):
     urls = assets(edit)
     d = edit.data
+    for overlay in d.get('overlays', []):
+        span = overlay['end'] - overlay['start']
+        up, down = overlay.get('fade_in', 0), overlay.get('fade_out', 0)
+        if up + down > span + 1e-9:
+            raise Stop(f"Overlapping fades on {overlay['image']} in a {span:g} s window. Shorten fade_in to at most {span-down:g} s or fade_out to at most {span-up:g} s.")
     w, h = d['width'], d['height']
     ids = {n: f'a{i}' for i, n in enumerate(urls, 1)}
     videos = {s['clip'] for s in d['video'] if 'clip' in s}
@@ -84,7 +90,11 @@ def document(edit):
     for i, (seg,row) in enumerate(zip(d['video'], edit.rows), 1):
         sid, name = f's{i}', row['source']
         start, end = row['start'], row['end']
-        local = lambda t: round(t-start, 9)
+        fps = d['fps']
+        frame = lambda t: round(round(t, 9)*fps)
+        first, last = frame(start), frame(end)
+        if last == first: raise Stop(f'Scene {sid} has no frame. Lengthen it or increase fps.')
+        local = lambda t: (min(last, max(first, frame(t))) - first)/fps
         scene = dict(id=sid, name=name, duration=local(end), background='#000000', layers=[])
         doc['scenes'].append(scene)
 
@@ -104,14 +114,14 @@ def document(edit):
         for kind in ('overlays','captions'):
             for j,item in enumerate(d.get(kind, []), 1):
                 a,b = item['start'],item['end']
-                if a >= end or b <= start:
+                if frame(a) >= last or frame(b) <= first or frame(a) == frame(b):
                     continue
                 window = {'in':local(max(a,start)), 'out':local(min(b,end))}
                 if kind == 'captions':
                     props = dict(text=item['text'], font='Inter', weight=500, size=assemble.caption_size(h), color='#FFFFFF',
                                  x=w/2, y=round(h*0.83,9), align='center', maxWidth=w*0.9)
                     cap = layer(f'cap{j}', 'text', props, **window, effects=[dict(type='shadow', x=0, y=3, blur=16, color='rgba(0,0,0,0.6)')])
-                    if a >= start:
+                    if frame(a) >= first:
                         cap['textAnim'] = {'unit':'word','stagger':0.12,'duration':0.28,'start':local(a),'from':{'opacity':0,'y':8,'blur':8}}
                 else:
                     img = item['image']; vid = assemble.stream(edit.media[img],'video')
@@ -131,8 +141,11 @@ def build(edit):
     doc = document(edit)
     path = edit.record('doc.json')
     save(path, doc)
-    for scene, row in zip(doc['scenes'],edit.rows):
-        print(f"{scene['id']}: {row['start']:g} to {row['end']:g} s; {len(scene['layers'])} layers.")
+    start = 0
+    for scene in doc['scenes']:
+        end = start + scene['duration']
+        print(f"{scene['id']}: {start:g} to {end:g} s; {len(scene['layers'])} layers.")
+        start = end
     print(f'Document SHA-256: {jobs.sha256_file(path)}. Run create next.')
 
 
@@ -176,7 +189,7 @@ def create(edit, root, again):
     data = reply.get('data') if isinstance(reply,dict) and reply.get('ok') is True else None
     if not (isinstance(data,dict) and PROJECT.fullmatch(str(data.get('project'))) and type(data.get('revision')) is int and isinstance(data.get('url'),str) and data['url'].startswith('https://')):
         raise Stop(f'OUTCOME UNKNOWN. Look in the Krea Drive for {name} before using create --again.')
-    record.update(project=data['project'], url=data['url'], revision=data['revision'], outcome='created')
+    record.update(project=data['project'], url=data['url'], revision=data['revision'], created_revision=data['revision'], outcome='created')
     save(store,record)
     print(f"Created {name}: {data['url']}. Run check next.")
 
@@ -198,24 +211,35 @@ def lint(root, project):
     return data
 
 
+def require_created_revision(revision, rec):
+    created = rec.get('created_revision', 0)  # Only legacy revision zero can still prove its origin.
+    if (type(created) is not int or type(revision) is not int or type(rec['revision']) is not int
+            or revision != created or rec['revision'] != created):
+        raise Stop('The project revision changed in Krea since this edit was created. Motion exports only what it built. Make the change in edit.json, then run build and create again.')
+
+
 def check(edit, root):
     store, rec = current_project(edit)
     project = rec['project']
     rec.pop('checked', None)
     save(store, rec)
     result = lint(root, project); revision = result['revision']
+    require_created_revision(revision, rec)
     n = 1
     while (sheet := edit.record(f'contact_rev{revision}_{n}.jpg')).exists(): n += 1
     count = min(24,max(4,2*len(edit.rows)))
-    contact = call(root,['motion','contact','krea',project,'--count',str(count),'--output',str(sheet)])
-    if (contact['project'] != project or contact['revision'] != revision or not sheet.is_file() or
-            not isinstance(contact['errors'],dict)):
-        raise Stop('The sheet and lint report must describe the same revision. Run check again.')
+    with tempfile.TemporaryDirectory(dir=sheet.parent) as tmp:
+        staged = Path(tmp)/sheet.name
+        contact = call(root,['motion','contact','krea',project,'--count',str(count),'--output',str(staged)])
+        require_created_revision(contact['revision'], rec)
+        if contact['project'] != project or not staged.is_file() or not isinstance(contact['errors'],dict):
+            raise Stop('The sheet and lint report must describe the same project. Run check again.')
+        assemble.publish(staged, sheet)
     issues, errors = result['issues'],contact['errors']
     for issue in issues: print(f'Lint: {issue}')
     for layer_id, detail in errors.items(): print(f'Drawing error in {layer_id}: {str(detail)[:240]}')
     clean = not errors and all(issue['severity'] == 'info' for issue in issues)
-    rec.update(revision=revision, checked=dict(revision=revision,clean=clean,sheet=sheet.name,issues=issues,errors=errors))
+    rec.update(checked=dict(revision=revision,clean=clean,sheet=sheet.name,issues=issues,errors=errors))
     save(store,rec)
     print(f'Look at {sheet}. '+('Ask before export.' if clean else 'Fix the issues and run check again.'))
 
@@ -249,15 +273,19 @@ def export(edit, root, args):
         raise Stop('Run check and look at a clean sheet for the current revision before exporting.')
     reviewed(edit)
     by = ' '.join(args.by.split())
-    if len(by.split()) < 4: raise Stop('Record who approved, when, and their words (at least four words).')
+    words = {w for w in re.findall(r'[^\W_]+', by.casefold()) if any(c.isalpha() for c in w)}
+    if len(words) < 4: raise Stop('Record who approved, when, and their words (at least four distinct words containing letters).')
     exports = rec.setdefault('exports',[])
     closed = [x for x in exports if x['outcome'] != 'not sent']
     if closed and not args.another: raise Stop('An export was sent or its outcome is unknown. Check the Krea library before considering --another.')
-    if any(x['by'].casefold() == by.casefold() for x in closed): raise Stop('Ask for new words before another export.')
+    prior = (x for p in [rec, *rec.get('history', [])] for x in p.get('exports', []))
+    if any(' '.join(x['by'].split()).casefold() == by.casefold() for x in prior):
+        raise Stop('Ask for new words before another export of this film.')
     before = balance(root)
     result = lint(root,rec['project'])
-    if result['revision'] != checked['revision'] or any(i['severity'] != 'info' for i in result['issues']):
-        raise Stop('The project changed since it was checked. Run check again and look at the new sheet.')
+    require_created_revision(result['revision'], rec)
+    if any(i['severity'] != 'info' for i in result['issues']):
+        raise Stop('The latest lint has a warning or error. Resolve it and run check again.')
     row = dict(outcome='unknown', revision=result['revision'], project=rec['project'], at=jobs.now(), size=args.size, by=by, before=before)
     exports.append(row)
     save(store,rec)  # Under the exclusive lock: a crash here closes this attempt rather than resending.
@@ -299,6 +327,19 @@ def download(edit, url):
         return path
 
 
+def sound_for_picture(edit, tmp, seconds):
+    if edit.length <= seconds or not assemble.has_sound(edit):
+        return assemble.render_sound(edit, tmp)
+    # Trim PCM, not AAC packets, so the shared encoder meters the actual soundtrack.
+    assemble.mix_sound(edit, tmp)
+    kept = math.floor(seconds * 1000) / 1000  # MP4 edit-list durations use milliseconds.
+    assemble.tool(['ffmpeg','-nostdin','-v','error','-n','-i','mix.wav','-af',f'atrim=duration={kept}',
+                   '-c:a','pcm_f32le','trimmed.wav'],tmp)
+    (tmp/'trimmed.wav').replace(tmp/'mix.wav')
+    target = edit.data['audio'].get('loudness', -14)
+    return assemble.encode(tmp, target, edit, audio_only=True)
+
+
 def collect(edit, root):
     store, rec = current_project(edit)
     exports = rec.get('exports',[])
@@ -326,10 +367,10 @@ def collect(edit, root):
     info = assemble.probe(picture); vid = assemble.stream(info,'video')
     seconds = float(vid.get('duration') or info['format']['duration'])
     if not math.isfinite(seconds) or abs(seconds-edit.length) > 2/edit.data['fps'] + 1e-9:
-        raise Stop(f'The picture is {seconds:g} s and the edit is {edit.length:g} s, more than two frames apart. No sound was added.')
+        raise Stop(f'The picture is {seconds:g} s and the edit is {edit.length:g} s, more than two frames apart. No sound was added. The export was already made and may have been charged. Look at the picture kept at {picture}. Changing the edit requires build, create, check and a new export.')
     path.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        tmp = Path(tmp); stats = assemble.render_sound(edit,tmp)
+        tmp = Path(tmp); stats = sound_for_picture(edit,tmp,seconds)
         audio = ['-i',tmp/'sound.m4a','-map','0:v:0','-map','1:a:0'] if stats is not None else ['-map','0:v:0']
         assemble.tool(['ffmpeg','-nostdin','-v','error','-n',*assemble.DEMUX,'-i',picture,*audio,'-c','copy','-movflags','+faststart',tmp/'film.mp4'])
         if stats is None: stats = dict(input_i=-math.inf,input_tp=-math.inf,loudness_limited_by_peak=False)
@@ -352,17 +393,22 @@ def main():
     args = parser.parse_args()
     try:
         edit = FilmEdit(args.file.resolve())
-        if args.command == 'upload':
-            edit.show()
-            assets(edit, gateway(args))
-            print('Pictures uploaded. Run build next.')
-        elif args.command == 'build':
-            build(edit)
-        else:
-            from image_job import exclusive
-            root = gateway(args)
-            with exclusive(edit.record('.motion.lock')):
-                if args.command == 'create': create(edit, root, args.again)
+        from contextlib import ExitStack
+        from image_job import exclusive
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(exclusive(edit.record('.motion.lock')))
+            except Stop:
+                raise Stop('Another Motion step is in progress. Wait for it before continuing.') from None
+            if args.command == 'build':
+                build(edit)
+            else:
+                root = gateway(args)
+                if args.command == 'upload':
+                    edit.show()
+                    assets(edit, root)
+                    print('Pictures uploaded. Run build next.')
+                elif args.command == 'create': create(edit, root, args.again)
                 elif args.command == 'check': check(edit, root)
                 elif args.command == 'export': export(edit, root, args)
                 else: collect(edit, root)

@@ -15,6 +15,7 @@ const fs=require('fs'), path=require('path'), base=process.env.MOTION_FIXTURE;
 exports.run=async (args,print)=>{
  fs.appendFileSync(path.join(base,'calls'),JSON.stringify(args)+'\n');
  const op=args[0]==='motion'?args[1]:args[0], cfg=JSON.parse(fs.readFileSync(path.join(base,'reply')));
+ if(cfg.traceClaim===op){ const p=path.join(base,'film','post','motion','project.json'); fs.writeFileSync(path.join(base,'claim'),fs.existsSync(p)?fs.readFileSync(p):'{}'); }
  if(cfg.fail===op) throw Object.assign(Error('stub refusal'),{code:cfg.code});
  let data=cfg[op];
  if(op==='upload') data={route:'krea',assetUrl:'https://assets.krea.ai/'+path.basename(args[2])+'?v='+args[4]};
@@ -38,7 +39,7 @@ class MotionTest(unittest.TestCase):
         cls.assets = Path(tmp.name)
         ff('-f', 'lavfi', '-i', 'color=blue:s=320x180:r=25:d=2', '-f', 'lavfi', '-i',
             'sine=d=2', cls.assets / 'one.mp4')
-        ff('-f', 'lavfi', '-i', 'color=red:s=320x180:r=25:d=2', cls.assets / 'two.mp4')
+        ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=2', cls.assets / 'two.mp4')
         for name, size in [('card', '320x180'), ('tile', '40x20')]:
             ff('-f', 'lavfi', '-i', 'color=green:s=' + size, '-frames:v', '1', cls.assets / (name + '.png'))
         ff('-f', 'lavfi', '-i', 'sine=d=0.4', cls.assets / 'tone.wav')
@@ -102,8 +103,8 @@ class MotionTest(unittest.TestCase):
             if i < 3:
                 props.update(volume=0, startAt=0.4 if i == 1 else 0)
             layers[ids[0]] = dict(id=ids[0], type='video' if i < 3 else 'image', scene=s, props=props)
-        for id, s, a, b, x, y, keys in [('s1_ov1', 's1', 0.1, 0.8, 30, 15, []), ('s1_ov2',
-            's1', 0.8, 1, 60, 20, [(0.8, 0), (0.9, 1)]), ('s2_ov2', 's2', 0, 0.4, 60, 20, [(0.3,
+        for id, s, a, b, x, y, keys in [('s1_ov1', 's1', 0.08, 0.8, 30, 15, []), ('s1_ov2',
+            's1', 0.8, 1, 60, 20, [(0.8, 0), (0.88, 1)]), ('s2_ov2', 's2', 0, 0.4, 60, 20, [(0.28,
             1), (0.4, 0)])]:
             row = dict(id=id, scene=s, type='image', props=dict(asset='a4', x=x, y=y, w=40, h=20, fit='contain'))
             row.update({'in': a, 'out': b})
@@ -141,7 +142,7 @@ class MotionTest(unittest.TestCase):
 
     def project_fixture(self):
         self.prepared()
-        self.project.write_text(json.dumps(dict(project=PROJECT, revision=1, outcome='created',
+        self.project.write_text(json.dumps(dict(project=PROJECT, revision=1, created_revision=1, outcome='created',
             sha256=hashlib.sha256(self.doc.read_bytes()).hexdigest(), history=[])))
 
     def checked(self):
@@ -165,6 +166,20 @@ class MotionTest(unittest.TestCase):
 
     def export_cmd(self, *extra, by='Editor now approves this export', good=True):
         return self.run_cmd('export', '--size', '720p', '--by', by, *extra, good=good)
+
+    def test_approval_words(self):
+        self.checked()
+        for words in ('ok ok ok ok', 'ok OK Ok oK!', 'one two three 123 !!!'):
+            with self.subTest(words=words):
+                self.rec(exports=[])
+                self.assertIn('distinct', self.export_cmd(by=words, good=False))
+        prior = dict(outcome='sent', by='Editor once approved this')
+        for exports, history in [([prior], []), ([], [{'exports':[prior]}])]:
+            with self.subTest(history=history):
+                self.rec(exports=exports, history=history)
+                self.assertIn('new words', self.export_cmd(*(['--another'] if exports else []),
+                    by='  EDITOR  ONCE approved  THIS ', good=False))
+        self.assertEqual(self.calls(), [])
 
     def test_export_gates(self):
         self.checked()
@@ -191,7 +206,7 @@ class MotionTest(unittest.TestCase):
     def test_export(self):
         self.checked()
         self.reply['lint']['revision'] = 2
-        self.assertIn('check again', self.export_cmd(good=False))
+        self.assertIn('edit.json', self.export_cmd(good=False))
         self.assertNotIn('export', [c[1] for c in self.calls()])
         self.reply['lint']['revision'] = 1
         text = self.export_cmd()
@@ -224,6 +239,28 @@ class MotionTest(unittest.TestCase):
             self.assertEqual(len(self.calls()), n)
             self.assertEqual(json.loads(self.project.read_text())['exports'][-1]['outcome'], 'unknown')
 
+    def test_upload_lock(self):
+        import time
+        self.reply['hold']='upload'
+        self.sync()
+        p=subprocess.Popen([sys.executable,SCRIPT,'upload',self.path],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=self.env)
+        try:
+            end=time.monotonic()+8
+            while not self.calls() and p.poll() is None and time.monotonic()<end: time.sleep(0.03)
+            self.assertTrue(self.calls(),'First upload never reached the held gateway call')
+            del self.reply['hold']  # The first call holds its captured config; contenders do not wait in the stub.
+            for command in ('upload','build'):
+                with self.subTest(command=command):
+                    text=self.run_cmd(command,good=False)
+                    self.assertIn('Motion',text)
+                    self.assertNotIn('image step',text)
+        finally:
+            (self.base/'release').touch()
+            text=p.communicate(timeout=15)[0]
+        self.assertEqual(p.returncode,0,text)
+        self.assertEqual(len(self.calls()),4)
+        self.assertEqual(set(json.loads((self.folder/'uploads.json').read_text())),{'one.mp4','two.mp4','card.png','tile.png'})
+
     def test_overlapping_exports(self):
         import time
         self.checked()
@@ -237,6 +274,8 @@ class MotionTest(unittest.TestCase):
                 time.sleep(0.03)
             self.assertTrue(any((c[:2] == ['motion', 'export'] for c in self.calls())),
                 'First export never reached the held gateway call')
+            claimed=json.loads(self.project.read_text()).get('exports', [])
+            self.assertEqual([(r['outcome'],r['before'],r['by']) for r in claimed], [('unknown',20,'Please export the film')])
             self.export_cmd('--another', by='A second overlapping approval', good=False)
         finally:
             (self.base / 'release').touch()
@@ -278,6 +317,59 @@ class MotionTest(unittest.TestCase):
         self.assertTrue(report['has_sound'])
         self.assertEqual((self.folder / 'picture_2.mp4').read_bytes(), (self.root / 'two.mp4').read_bytes())
 
+    def test_insecure_redirect(self):
+        self.sent()
+        (self.base/'sitecustomize.py').write_text('''import urllib.request as u, os
+# Model only the remote 302 and body. Exercise the handler installed on the actual opener.
+def redirect(self, url, **kw):
+    handler = next(h for h in self.handlers if isinstance(h, u.HTTPRedirectHandler))
+    handler.redirect_request(u.Request(url), None, 302, 'Found', {}, 'http://example.invalid/body')
+    return open(os.environ['FIXTURE_MP4'], 'rb')
+u.OpenerDirector.open = redirect
+''')
+        self.assertIn('https', self.run_cmd('collect',good=False))
+        self.assertFalse(any(self.folder.glob('picture*.mp4')))
+
+    def test_mux_no_overwrite(self):
+        self.sent()
+        # Observe the real encoder boundary without replacing its result.
+        site=self.base/'sitecustomize.py'
+        body=site.read_text()
+        site.write_text(body+'''import json, subprocess
+run = subprocess.run
+def recording(args,*a,**kw):
+    if args[0]=='ffmpeg' and '-movflags' in args and str(args[-1]).endswith('film.mp4'):
+        with open(os.path.join(os.environ['MOTION_FIXTURE'],'mux_args'),'w') as f: json.dump(list(map(str,args)),f)
+    return run(args,*a,**kw)
+subprocess.run=recording
+''')
+        self.run_cmd('collect')
+        args=json.loads((self.base/'mux_args').read_text())
+        self.assertIn('-n',args)
+        self.assertNotIn('-y',args)
+
+    def test_measures_already_exists(self):
+        self.sent()
+        report=self.root/'post/cut.measures.json'
+        report.write_bytes(b'earlier report')
+        self.assertIn('exists', self.run_cmd('collect',good=False))
+        self.assertEqual(self.calls(),[])
+        self.assertFalse((self.root/'post/cut.mp4').exists())
+        self.assertEqual(report.read_bytes(),b'earlier report')
+
+    def test_collect_wrong_job(self):
+        self.sent()
+        self.reply['status']['id']='wrong-job'
+        self.assertIn('another job',self.run_cmd('collect',good=False))
+        self.assertEqual(self.calls(),[['motion','status','krea','job-1']])
+
+    def test_collect_wrong_project(self):
+        self.sent()
+        row=json.loads(self.project.read_text())['exports'][0]
+        self.rec(exports=[{**row,'project':'file:22222222-2222-3333-4444-555555555555'}])
+        self.assertIn('No confirmed job',self.run_cmd('collect',good=False))
+        self.assertEqual(self.calls(),[])
+
     def test_collect_refusals(self):
         self.sent()
         status = self.reply['status']
@@ -304,7 +396,16 @@ class MotionTest(unittest.TestCase):
         short = self.base / 'short.mp4'
         ff('-i', self.root / 'two.mp4', '-t', '1', '-c', 'copy', short)
         self.env['FIXTURE_MP4'] = str(short)
-        self.assertIn('two frames', self.run_cmd('collect', good=False))
+        message = self.run_cmd('collect', good=False)
+        self.assertIn('two frames', message)
+        self.assertIn('2 s', message)
+        for part in ('may have been charged', 'look at', 'build', 'create', 'check', 'new export'):
+            self.assertIn(part, message.lower())
+        self.assertIn(str(self.folder/'picture_1.mp4'), message)
+        calls = self.calls()
+        self.env['FIXTURE_MP4'] = str(self.base/'missing-download')
+        self.assertEqual(self.run_cmd('collect', good=False), message)
+        self.assertEqual(self.calls(), calls)
         self.assertFalse((self.root / 'post/cut.mp4').exists())
         self.assertTrue((self.folder / 'picture_1.mp4').exists())
 
@@ -319,8 +420,8 @@ class MotionTest(unittest.TestCase):
             report['after'], report['difference']), (PROJECT, 'job-1', '720p', 20, 16.25, 3.75))
         self.assertTrue(report['has_sound'])
         self.assertEqual(report['audio'], self.edit['audio'])
-        framehash = lambda p: ff('-i', p, '-map', '0:v:0', '-f', 'framemd5', '-')
-        self.assertEqual(framehash(path), framehash(self.root / 'two.mp4'))
+        packets = lambda p: ff('-i', p, '-map', '0:v:0', '-c', 'copy', '-f', 'streamhash', '-')
+        self.assertEqual(packets(path), packets(self.root / 'two.mp4'))
         log = subprocess.run(['ffmpeg', '-i', path, '-vn', '-af', 'ebur128=peak=true',
             '-f', 'null', '-'], capture_output=True, text=True, timeout=30).stderr
         self.assertAlmostEqual(float(re.findall('I:\\s+(-?[\\d.]+) LUFS', log)[-1]), -14, delta=0.5)
@@ -329,6 +430,31 @@ class MotionTest(unittest.TestCase):
         self.assertIn('exists', self.run_cmd('collect', good=False))
         self.assertEqual(before, path.read_bytes())
         self.assertEqual(len(list(self.folder.glob('picture*.mp4'))), 1)
+
+    def test_audio_end_between_milliseconds(self):
+        self.sent()
+        self.edit.update(video=[dict(clip='one.mp4', **{'in':0,'out':1.041666})], fps=24, overlays=[], captions=[])
+        self.run_cmd('build')
+        self.rec(sha256=hashlib.sha256(self.doc.read_bytes()).hexdigest())
+        short=self.base/'fraction.mp4'
+        ff('-f','lavfi','-i','testsrc2=s=320x180:r=24','-frames:v','25',short)
+        self.env['FIXTURE_MP4']=str(short)
+        self.run_cmd('collect')
+        streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',self.root/'post/cut.mp4'],timeout=30))['streams']
+        duration={s['codec_type']:float(s['duration']) for s in streams}
+        self.assertLessEqual(duration['audio'],duration['video'])
+
+    def test_sound_within_picture(self):
+        self.sent()
+        short = self.base/'short.mp4'
+        ff('-f','lavfi','-i','testsrc2=s=320x180:r=25:d=1.92',short)
+        self.env['FIXTURE_MP4']=str(short)
+        self.run_cmd('collect')
+        streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',self.root/'post/cut.mp4'],timeout=30))['streams']
+        duration={s['codec_type']:float(s['duration']) for s in streams}
+        self.assertAlmostEqual(duration['video'],1.92)
+        self.assertGreater(duration['audio'],1.90)
+        self.assertLessEqual(duration['audio'],duration['video'])
 
     def test_collect_without_sound(self):
         self.sent()
@@ -350,8 +476,11 @@ class MotionTest(unittest.TestCase):
         self.reply['contact']['errors'] = {}
         self.run_cmd('check')
         first = self.folder / 'contact_rev1_1.jpg'
+        staged = Path(self.calls()[-1][-1])
+        self.assertEqual(staged.name, first.name)
+        self.assertEqual(staged.parent.parent, self.folder)
         self.assertEqual(self.calls(), [['motion', 'lint', 'krea', PROJECT], ['motion',
-            'contact', 'krea', PROJECT, '--count', '6', '--output', str(first)]])
+            'contact', 'krea', PROJECT, '--count', '6', '--output', str(staged)]])
         self.assertTrue(json.loads(self.project.read_text())['checked']['clean'])
         first.write_bytes(b'old')
         self.reply['lint']['issues'][0]['severity'] = 'warn'
@@ -402,6 +531,78 @@ class MotionTest(unittest.TestCase):
             self.run_cmd('check')
             self.assertEqual(self.calls()[-1][5], str(count))
 
+    def test_legacy_revision_zero_only(self):
+        self.project_fixture()
+        original = json.loads(self.project.read_text())
+        del original['created_revision']
+        for revision, accepted in [(0,True), (1,False), (False,False)]:
+            with self.subTest(revision=revision):
+                self.reply['lint']['revision'] = self.reply['contact']['revision'] = int(revision)
+                self.project.write_text(json.dumps({**original, 'revision': revision}))
+                text = self.run_cmd('check', good=accepted)
+                self.assertIn('Look at' if accepted else 'edit.json', text)
+
+    def test_hand_edited_doc(self):
+        self.checked()
+        self.run_cmd('build')
+        self.rec(sha256=hashlib.sha256(self.doc.read_bytes()).hexdigest())
+        doc=json.loads(self.doc.read_text())
+        doc['layers']['s1_clip']['props']['volume']=1
+        self.doc.write_text(json.dumps(doc))
+        for command in ('create','check','export'):
+            with self.subTest(command=command):
+                text=self.export_cmd(good=False) if command=='export' else self.run_cmd(command,good=False)
+                self.assertIn('Run build',text)
+        self.assertEqual(self.calls(),[])
+
+    def test_last_lint_warning(self):
+        self.checked()
+        self.run_cmd('check')
+        self.reply['lint']['issues']=[dict(severity='warn',message='new warning')]
+        self.assertIn('lint',self.export_cmd(good=False))
+        self.assertNotIn(['motion','export'],[c[:2] for c in self.calls()])
+
+    def test_lint_wrong_project(self):
+        self.checked()
+        self.reply['lint']['project']='file:22222222-2222-3333-4444-555555555555'
+        self.assertIn('lint',self.run_cmd('check',good=False))
+        self.assertEqual(self.calls(),[['motion','lint','krea',PROJECT]])
+
+    def test_cut_boundaries(self):
+        self.prepared()
+        spans=[(0.2,1.0),(1.0,1.4)]
+        self.edit['captions']=[dict(start=a,end=b,text='Cut') for a,b in spans]
+        self.edit['overlays']=[dict(start=a,end=b,image='tile.png',x=0,y=0) for a,b in spans]
+        self.run_cmd('build')
+        doc=json.loads(self.doc.read_text())
+        layers=doc['layers']
+        self.assertEqual([s['layers'] for s in doc['scenes']], [['s1_clip','s1_ov1','s1_cap1'],['s2_clip','s2_ov2','s2_cap2'],['s3_card']])
+        for name,window in [('s1_cap1',(0.2,1)),('s1_ov1',(0.2,1)),('s2_cap2',(0,0.4)),('s2_ov2',(0,0.4))]:
+            self.assertEqual((layers[name]['in'],layers[name]['out']),window)
+
+    def test_refused_create_retries(self):
+        self.prepared()
+        self.reply.update(fail='create',code='KREA_REFUSED')
+        self.assertIn('refused',self.run_cmd('create',good=False))
+        self.assertFalse(self.project.exists())
+        del self.reply['fail']
+        self.run_cmd('create')
+        self.assertEqual(len(self.calls()),2)
+
+    def test_created_revision(self):
+        self.checked()
+        self.reply['lint']['revision'] = self.reply['contact']['revision'] = 2
+        for command in ('check', 'export'):
+            with self.subTest(command=command):
+                self.rec(checked=dict(clean=True, revision=1))
+                text = self.run_cmd('check', good=False) if command == 'check' else self.export_cmd(good=False)
+                self.assertIn('edit.json', text)
+                self.assertIn('create', text)
+                self.assertEqual(json.loads(self.project.read_text())['revision'], 1)
+                if command == 'check': self.assertNotIn('checked',json.loads(self.project.read_text()))
+                self.assertFalse(any(c[:2] in (['motion','contact'], ['motion','export']) for c in self.calls()))
+                self.assertEqual(list(self.folder.glob('*.jpg')), [])
+
     def test_check_changed_project(self):
         self.checked()
         self.reply['contact']['revision'] = 2
@@ -416,18 +617,22 @@ class MotionTest(unittest.TestCase):
     def test_create(self):
         self.prepared()
         (self.root / 'film.json').write_text('{"code":"FIG","scenes":[]}')
+        self.reply['traceClaim']='create'
         self.run_cmd('create')
+        self.assertEqual(json.loads((self.base/'claim').read_text()).get('outcome'),'unknown')
         self.assertEqual(self.calls(), [['motion', 'create', 'krea', '--name', 'FIG cut',
             '--doc-file', str(self.doc)]])
         rec = json.loads(self.project.read_text())
         self.assertEqual((rec['project'], rec['url'], rec['revision'], rec['sha256']),
             (PROJECT, 'https://editor.krea.ai/test', 1, hashlib.sha256(self.doc.read_bytes()).hexdigest()))
         self.assertTrue(rec['at'])
+        self.assertEqual(rec['created_revision'], 1)
         self.assertIn('check', self.run_cmd('create', good=False))
         self.assertEqual(len(self.calls()), 1)
         self.edit['captions'][0]['text'] = 'Changed'
         self.run_cmd('build')
         self.run_cmd('create')
+        self.assertEqual(len(json.loads(self.project.read_text())['history']), 1)
         self.assertEqual(json.loads(self.project.read_text())['history'][0]['sha256'], rec['sha256'])
 
     def test_unknown_create(self):
@@ -461,6 +666,48 @@ class MotionTest(unittest.TestCase):
         self.js.write_text(STUB.replace('video motion create krea', 'unsupported'))
         self.assertIn('assemble.py render', self.run_cmd('create', good=False))
         self.assertEqual(self.calls(), [])
+
+    def test_upload_address(self):
+        self.prepared()
+        cache=self.folder/'uploads.json'
+        known=json.loads(cache.read_text())
+        before=self.doc.read_bytes()
+        for url in ('http://assets.krea.ai/x', 'https://krea.ai.evil.invalid/x', 'https://assets.krea.ai:443/x',
+                    'https://user@assets.krea.ai/x', 'https://assets.krea.ai/x#frag', 'https://assets.krea.ai\\@evil.invalid/x'):
+            with self.subTest(url=url):
+                known['one.mp4']['url']=url
+                cache.write_text(json.dumps(known))
+                self.assertIn('address',self.run_cmd('build',good=False))
+                self.assertEqual(self.doc.read_bytes(),before)
+        self.assertEqual(self.calls(),[])
+
+    def test_timeline_frames(self):
+        self.prepared()
+        for fps, seconds, frames in [(25,1.02,[26,25,25]), (24,4.99,[120,120,119,120,120,120,119])]:
+            with self.subTest(fps=fps):
+                self.edit.update(fps=fps, video=[dict(card='card.png',seconds=seconds)]*len(frames),
+                                 captions=[dict(start=0.11,end=seconds+0.07,text='Two scenes')],
+                                 overlays=[dict(image='tile.png',x=0,y=0,start=0.11,end=seconds+0.07,fade_in=0.13,fade_out=0.13)])
+                text=self.run_cmd('build')
+                doc=json.loads(self.doc.read_text())
+                self.assertIn(f's1: 0 to {frames[0]/fps:g} s', text)
+                durations=[s['duration'] for s in doc['scenes']]
+                self.assertEqual(durations, [n/fps for n in frames])
+                self.assertAlmostEqual(sum(durations)*fps, round(seconds*len(frames)*fps))
+                for scene in doc['scenes']:
+                    for ident in scene['layers'][1:]:
+                        layer=doc['layers'][ident]
+                        times=[layer['in'],layer['out']]+[k['t'] for k in layer.get('anim',{}).get('opacity',[])]
+                        for t in times:
+                            self.assertAlmostEqual(t*fps,round(t*fps))
+                            self.assertTrue(0 <= t <= scene['duration'])
+
+    def test_overlapping_fades(self):
+        self.prepared()
+        self.edit['overlays'][1].update(fade_in=0.4, fade_out=0.3)
+        text = self.run_cmd('build', good=False)
+        for expected in ('tile.png', '0.6', '0.3', '0.2'):
+            self.assertIn(expected, text)
 
     def test_fades_straddling_cut(self):
         self.prepared()

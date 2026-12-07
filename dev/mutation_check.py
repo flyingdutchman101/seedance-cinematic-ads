@@ -26,7 +26,7 @@ R, A = "review_clip.py", "assemble.py"
 I = 'image_job.py'
 T = 'motion.py'
 M = [
- ("M29 lose exclusive send lock", T, "with exclusive(edit.record('.motion.lock')):", 'if True:'),
+ ("M29 lose exclusive send lock", T, "locks.enter_context(exclusive(edit.record('.motion.lock')))", 'pass'),
  ("M30 consume final output name for the download", T, ' or path == edit.output:', ':'),
  ("M31 retry an archived unknown create", T, "and r['outcome'] == 'unknown' for r in history[:-1]", "and False for r in history[:-1]"),
  ("M32 restart a fade at a cut", T, 'v=value(lo),e=', 'v=v0,e='),
@@ -36,7 +36,7 @@ M = [
  ("M04 audible Motion clips", T, 'volume=0)', 'volume=1)'),
  ("M05 lose source trim", T, "startAt=seg['in']", 'startAt=0'),
  ("M06 lose overlay centre", T, "x=item['x']+iw/2", "x=item['x']"),
- ("M07 repeat caption arrival after cut", T, 'if a >= start:', 'if True:'),
+ ("M07 repeat caption arrival after cut", T, 'if frame(a) >= first:', 'if True:'),
  ("M08 drop fade out", T, "b-item.get('fade_out',0)", 'b'),
  ("M09 create a duplicate current project", T, "and old['sha256'] == digest", 'and False'),
  ("M10 retry unknown create silently", T, "== 'unknown' and not again", "== 'never' and not again"),
@@ -45,10 +45,10 @@ M = [
  ("M13 ignore drawing errors", T, 'clean = not errors and', 'clean ='),
  ("M14 skip clean sheet gate", T, "checked.get('clean') is not True or ", ''),
  ("M15 accept stale local check", T, "checked.get('revision') != rec['revision']", 'False'),
- ("M16 accept three approval words", T, 'len(by.split()) < 4', 'len(by.split()) < 3'),
+ ("M16 accept three approval words", T, 'len(words) < 4', 'len(words) < 3'),
  ("M17 allow duplicate charge", T, 'if closed and not args.another:', 'if False:'),
- ("M18 reuse approval words", T, "if any(x['by'].casefold()", "if False and any(x['by'].casefold()"),
- ("M19 skip live revision check", T, "result['revision'] != checked['revision']", 'False'),
+ ("M18 reuse approval words", T, "if any(' '.join(x['by'].split()).casefold()", "if False and any(' '.join(x['by'].split()).casefold()"),
+ ("M19 skip live revision check", T, "require_created_revision(result['revision'], rec)", 'pass'),
  ("M20 treat every export failure as not sent", T, "reply.get('code') in jobs.NOT_SENT:\n        row.update", "True:\n        row.update"),
  ("M21 export without supported command", T, "args.command == 'export' and 'video motion export krea'", "False and 'video motion export krea'"),
  ("M22 remove explicit charge confirmation", T, "args.size,'--confirm-charge'", 'args.size'),
@@ -58,6 +58,28 @@ M = [
  ("M26 ignore missing MP4 signature", T, "if f.read(12)[4:8] != b'ftyp':", 'if False:'),
  ("M27 ignore missing review hash", T, 'if required: raise Stop(', 'if False: raise Stop('),
  ("M28 skip the final take gate", T, '    assemble.verify_takes(edit, False)', '    pass'),
+ ('M33 trust a hand-edited document', T, ' or assemble.load(path) != document(edit)', ''),
+ ('M34 ignore final lint warnings', T, "if any(i['severity'] != 'info' for i in result['issues']):", 'if False:'),
+ ('M35 duplicate arrivals at a cut', T, 'if frame(a) >= last or', 'if frame(a) > last or'),
+ ('M36 duplicate departures at a cut', T, 'or frame(b) <= first or', 'or frame(b) < first or'),
+ ('M37 ignore existing measures', T, " or path.with_suffix('.measures.json').exists()", ''),
+ ('M38 collect another job', T, "if data['id'] != row['id']:", 'if False:'),
+ ('M39 collect another project', T, " or row['project'] != rec['project']", ''),
+ ('M40 accept lint for another project', T, "data['project'] != project or ", ''),
+ ('M41 accept HTTP upload addresses', T, "else:\n            result[name] = style_address(entry['url'])", "else:\n            result[name] = style_address(entry['url'].replace('http://', 'https://', 1))"),
+ ('M42 allow ffmpeg to replace a file', T, "'error','-n',*assemble.DEMUX", "'error','-y',*assemble.DEMUX"),
+ ('M43 lose known-not-sent create handling', T, "reply.get('code') in jobs.NOT_SENT:\n        if old:", 'False:\n        if old:'),
+ ('M44 create before claiming', T, 'save(store, record)  # Durable', 'pass  # Durable'),
+ ('M45 export before claiming', T, 'save(store,rec)  # Under', 'pass  # Under'),
+ ('M46 accept an audio-only export', T, "if not assemble.stream(assemble.probe(part),'video'):", 'if False:'),
+ ('M47 re-encode the exported picture', T, "*audio,'-c','copy','-movflags'", "*audio,'-c','copy','-c:v','libx264','-crf','30','-movflags'"),
+ ('M48 follow insecure redirects', T, 'build_opener(SecureRedirect())', 'build_opener()'),
+ ('M49 accept remote edits during check', T, 'require_created_revision(revision, rec)\n    n = 1', 'pass\n    n = 1'),
+ ('M50 ignore film frame grid', T, 'round(round(t, 9)*fps)', 't*fps'),
+ ('M51 allow overlapping fades', T, 'if up + down > span + 1e-9:', 'if False:'),
+ ('M52 leave excess audio on picture', T, 'if edit.length <= seconds or not assemble.has_sound(edit):', 'if True:'),
+ ('M53 reuse archived approvals', T, "[rec, *rec.get('history', [])]", '[rec]'),
+ ('M54 trust overwritten legacy revision', T, "rec.get('created_revision', 0)", "rec.get('created_revision', rec['revision'])"),
  ("I01 skip image gates", I, 'if blocked:', 'if False:'),
  ("I02 ignore missing identifying detail", I, 'if detail.strip() and detail not in body:', 'if False:'),
  ("I03 accept overlong prompt", I, 'if len(raw) > 16000:', 'if False:'),
@@ -323,13 +345,34 @@ M = [
 ]
 
 
+# Run the directly relevant Motion regression first. If it passes, the whole suite
+# still gets a turn before the mutation is called a survivor.
+MOTION_FIRST = {f'M{number:02}': 'MotionTest.test_'+case for case, numbers in {
+    'upload': (1, 2, 3), 'build': (4, 5, 6, 7, 8), 'create': (9, 11, 44),
+    'unknown_create': (10,), 'check': (12, 13), 'export_gates': (14, 15, 16, 27, 28),
+    'export': (17, 18, 19, 22), 'unknown_export': (20,), 'old_gateway_export': (21,),
+    'collect': (23, 47), 'collect_refusals': (24, 25, 26, 46), 'overlapping_exports': (29, 45),
+    'whole_film': (30,), 'unknown_archived_create': (31,), 'fades_straddling_cut': (32,),
+    'hand_edited_doc': (33,), 'last_lint_warning': (34,), 'cut_boundaries': (35, 36),
+    'measures_already_exists': (37,), 'collect_wrong_job': (38,), 'collect_wrong_project': (39,),
+    'lint_wrong_project': (40,), 'upload_address': (41,), 'mux_no_overwrite': (42,),
+    'refused_create_retries': (43,), 'insecure_redirect': (48,), 'created_revision': (49,),
+    'timeline_frames': (50,), 'overlapping_fades': (51,), 'sound_within_picture': (52,),
+    'approval_words': (53,), 'legacy_revision_zero_only': (54,),
+}.items() for number in numbers}
+
+
 def run_tests(copy: str, *cases: str, suite='test_scene_pipeline.py') -> tuple[bool, str]:
     """(all passed, the first failing test) for one suite in a disposable copy."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     done = subprocess.run([sys.executable, os.path.join(copy, "scripts", suite), "-f", *cases],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     failed = [line.split(" ")[1] for line in done.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
-    return done.returncode == 0, failed[0] if failed else ""
+    first = failed[0] if failed else ''
+    if cases and suite == 'test_motion.py' and first:
+        reason = next((line for line in done.stderr.splitlines() if line.startswith('AssertionError:')), '')
+        if reason: first += ' ('+reason[:160]+')'
+    return done.returncode == 0, first
 
 
 def main() -> int:
@@ -374,7 +417,14 @@ def main() -> int:
                 try:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original.replace(find, replace))
-                    passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy, suite=suite(file))
+                    first_case = MOTION_FIRST.get(name.split()[0]) if file == T else None
+                    if first_case:
+                        passed, failing = run_tests(copy, first_case, suite=suite(file))
+                        if not passed and '(AssertionError:' not in failing:
+                            return name, f'SETUP ERROR (no assertion failure in {first_case})'
+                        if passed: passed, failing = run_tests(copy, suite=suite(file))
+                    else:
+                        passed, failing = run_tests(copy, "TranscriptReviewTest") if file == R else run_tests(copy, suite=suite(file))
                 finally:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original)
