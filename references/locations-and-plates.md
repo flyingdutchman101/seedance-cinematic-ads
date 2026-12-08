@@ -1,11 +1,13 @@
 # Locations and plates
 
-A plate is an empty picture of the place. It tells the model the layout, the materials and the light, so it stops inventing the rest of the room. It does not set the camera; the prompt does.
+A plate is an empty picture of the place. It tells the model the layout, the materials and the light, so it stops inventing the rest of the room. The prompt specifies the camera, but the plate often pulls the take back to its own viewpoint. Match the plate to the planned camera.
 
 ## What the model does with a plate
 
 - **It copies the plate's composition and props** even when told the plate does not control the camera (F19). Anything in the plate's foreground turns up on screen.
 - **When the written light and the plate's light disagree, one wins and the other is lost.** On the one take where they disagreed the written light won and the plate's furniture disappeared (F20). So the plate is lit the way the scene will be lit.
+
+Plan a plate per camera position, not one universal view per room. Use one `locations[]` entry per camera setup: for example `id: bench_wide` and `id: bench_reverse`, each with its own `plate` (as well as the usual description and light). Bind `location:bench_wide` or `location:bench_reverse` in the matching scene’s `references`. These are ordinary location IDs; there is no separate `setup_id` field. Match the fixed landmarks, time and light; change the camera height, side and foreground to the intended frame. Attach the matching plate to that setup. Describe only what should appear: *a clear stretch of plaster above the bench* rather than listing items to remove. Inspect the pixels; a negative list can introduce the very prop it names.
 
 ## 1. Scout
 
@@ -23,7 +25,7 @@ Image model: Seedream 5.5 on Krea, 16:9, at least 1920 x 1080. Rules:
 - **Nothing random:** no drinks cans, posters or clutter that could become a prop.
 
 ```text
-An empty <place>, photographed as a location reference. <The room, object by object: walls, floor, ceiling, furniture, door, what is on the far wall>. Three-quarter view from <where>, so that two walls are visible; the foreground is clear floor. <The light, taken from the lighting style: where it comes from, what it reaches, what falls darker and by how much, its colour>. Photographed on a full-frame camera with a 35 mm lens, honest exposure, fine grain. No people, no readable text, no lit screens, no sunbeams, no haze.
+An empty <place>, photographed as a location reference. <The room, object by object: walls, floor, ceiling, furniture, door, what is on the far wall>. Three-quarter view from <where>, so that two walls are visible; the foreground is clear floor. <The light, taken from the lighting style: where it comes from, what it reaches, what falls darker and by how much, its colour>. Photographed on a full-frame camera with a 35 mm lens, honest exposure, fine grain. No people. Unlettered surfaces, clear air, soft shadow edges.
 ```
 
 Make two takes, pick one, and keep the other as an alternate. To keep a room across versions, attach the earlier plate as a style image at 0.5 to 0.7.
@@ -68,7 +70,7 @@ A film may also be made without plates, for a lighting rehearsal or a single tes
 When the room is right and only the light is wrong, keep the room:
 
 ```text
-The same <place> as the attached image: the same layout, the same furniture, the same materials and the same camera position, with no people. Change only the light. <The new light: source side, what it reaches, how the room falls off, colour. Say which lamps or panels are switched off and dark.> No people, no readable text, no lit screens, no sunbeams, no haze, nothing added to the room and nothing removed.
+The same <place> as the attached image: the same layout, the same furniture, the same materials and the same camera position, with no people. Change only the light. <The new light: source side, what it reaches, how the room falls off, colour. Describe the light on the existing surfaces.> No people. Keep the unlettered surfaces and the existing furnishings.
 ```
 
 Style image: the current plate at 0.7. Check the result against the old plate object by object.

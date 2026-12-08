@@ -12,6 +12,7 @@ import unittest
 SCRIPT = Path(__file__).with_name('motion.py').resolve()
 STUB = r'''// video upload krea; video motion create krea; video motion export krea
 const fs=require('fs'), path=require('path'), base=process.env.MOTION_FIXTURE;
+exports.capabilities=['motion-saved-version'];
 exports.run=async (args,print)=>{
  fs.appendFileSync(path.join(base,'calls'),JSON.stringify(args)+'\n');
  const op=args[0]==='motion'?args[1]:args[0], cfg=JSON.parse(fs.readFileSync(path.join(base,'reply')));
@@ -147,7 +148,7 @@ class MotionTest(unittest.TestCase):
 
     def checked(self):
         self.project_fixture()
-        self.rec(checked=dict(revision=1, clean=True))
+        self.rec(checked=dict(revision=1, clean=True), pinned=dict(project=PROJECT,revision=1,version=7))
         self.reviewed_film()
 
     def reviewed_film(self):
@@ -203,6 +204,45 @@ class MotionTest(unittest.TestCase):
         self.assertIn('film.json', self.export_cmd(good=False))
         self.assertEqual(self.calls(), [])
 
+    def test_pin_inspected_revision(self):
+        self.project_fixture(); self.reviewed_film(); self.run_cmd('check')
+        self.assertIn('verified saved version',self.export_cmd(good=False)); self.assertEqual(self.export_count(),0)
+        self.reply.update(fail='pin',code='KREA_BAD_REQUEST')
+        self.assertIn('not sent',self.run_cmd('pin','--by','Please save inspected version',good=False))
+        self.reply.pop('fail'); self.reply['pin']=dict(project=PROJECT,revision=1,version=19)
+        self.run_cmd('pin','--by','Please save inspected version')
+        self.assertEqual(self.calls()[-1],['motion','pin','krea',PROJECT,'--revision','1'])
+        self.export_cmd(); self.assertIn('19',self.calls()[-1])
+
+    def refuse_bad_pin(self, **diff):
+        self.project_fixture(); self.run_cmd('check')
+        self.reply['pin']=dict(dict(project=PROJECT,revision=1,version=19),**diff)
+        pinargs=('pin','--by','Please save inspected revision')
+        self.assertIn('verified saved version',self.run_cmd(*pinargs,good=False))
+        self.assertFalse(json.loads(self.project.read_text()).get('pinned'))
+        self.assertIn('unconfirmed',self.run_cmd(*pinargs,good=False))
+        self.assertEqual(sum(row[:2]==['motion','pin'] for row in self.calls()),1)
+
+    def test_pin_wrong_project(self): self.refuse_bad_pin(project='wrong')
+    def test_pin_wrong_revision(self): self.refuse_bad_pin(revision=8)
+    def test_pin_bool_version(self): self.refuse_bad_pin(version=True)
+
+    def test_pin_retry_only_after_known_refusal(self):
+        self.replies()
+        for step in ('upload','build','create','check'): self.run_cmd(step)
+        pinargs=('pin','--by','Please save inspected revision')
+        self.reply.update(fail='pin',code='KREA_LOGIN_REQUIRED')
+        self.assertIn('not sent',self.run_cmd(*pinargs,good=False))
+        self.reply.update(fail='pin',code='KREA_UNCERTAIN')
+        self.assertIn('unknown',self.run_cmd(*pinargs,good=False).lower(), 'a known refusal must release the save claim')
+        self.reply.pop('fail'); self.reply['pin']=dict(project=PROJECT,revision=1,version=19)
+        self.assertIn('unconfirmed',self.run_cmd(*pinargs,good=False))
+        self.assertEqual(sum(row[:2]==['motion','pin'] for row in self.calls()),2)
+
+    def test_missing_immutable_capability(self):
+        self.checked(); self.js.write_text(STUB.replace("['motion-saved-version']",'[]'))
+        self.export_cmd(good=False); self.assertEqual(self.export_count(),0)
+
     def test_export(self):
         self.checked()
         self.reply['lint']['revision'] = 2
@@ -213,8 +253,9 @@ class MotionTest(unittest.TestCase):
         self.assertIn('cannot be quoted', text)
         self.assertIn('balance', text)
         self.assertIn('revision', text)
+        self.assertEqual(self.calls()[-1][4:6],['--version','7'],'export must use the saved version number')
         self.assertEqual(self.calls()[-3:], [['balance', 'krea'], ['motion', 'lint',
-            'krea', PROJECT], ['motion', 'export', 'krea', PROJECT, '--size', '720p', '--confirm-charge']])
+            'krea', PROJECT], ['motion', 'export', 'krea', PROJECT, '--version', '7', '--size', '720p', '--confirm-charge']])
         rec = json.loads(self.project.read_text())['exports'][0]
         self.assertEqual((rec['id'], rec['revision'], rec['before'], rec['by']),
             ('job-1', 1, 20, 'Editor now approves this export'))
@@ -418,6 +459,9 @@ class MotionTest(unittest.TestCase):
         self.edit['output'] = 'post/motion/picture_1.mp4'
         for step in ('upload', 'build', 'create', 'check'):
             self.run_cmd(step)
+        self.assertIn('verified saved version',self.export_cmd(good=False))
+        self.reply['pin']=dict(project=PROJECT,revision=1,version=7)
+        self.run_cmd('pin','--by','Please save inspected revision')
         self.export_cmd()
         self.reply['balance']['compute_units']['total'] = 995.125
         self.run_cmd('collect')
@@ -539,6 +583,18 @@ subprocess.run=recording
         self.assertIn('exists', self.run_cmd('collect', good=False))
         self.assertEqual(before, path.read_bytes())
         self.assertEqual(len(list(self.folder.glob('picture*.mp4'))), 1)
+
+    def test_collected_gain_and_pickup(self):
+        from test_assemble import EditTest
+        self.sent()
+        self.edit.update(video=[dict(clip='one.mp4', **{'in':0,'out':.6},gain=g) for g in (1,.25)]+[dict(card='card.png',seconds=.8)],captions=[],overlays=[])
+        ff('-f','lavfi','-i','sine=f=800:d=0.15','-af','adelay=350,apad=whole_dur=1',self.root/'pickup.wav')
+        self.edit['audio']['music']=[dict(file='pickup.wav',gain=1,source_in=.25,at=1.5)]
+        self.run_cmd('build'); self.rec(sha256=hashlib.sha256(self.doc.read_bytes()).hexdigest())
+        self.run_cmd('collect'); path=self.root/'post/cut.mp4'
+        self.assertAlmostEqual(EditTest.rms(path,.8)/EditTest.rms(path,.2),.25,delta=.025)
+        self.assertLess(EditTest.rms(path,1.51,.06),.0005)
+        self.assertGreater(EditTest.rms(path,1.62,.08),.01)
 
     def test_audio_end_between_milliseconds(self):
         self.sent()

@@ -68,7 +68,7 @@ STUB = r"""
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..', '..');
 exports.run = async (args, emit) => {
-  fs.appendFileSync(path.join(root, 'calls.jsonl'), JSON.stringify(args.map((a) => (a.length > 60 ? a.slice(0, 24) + '...' : a))) + '\n');
+  fs.appendFileSync(path.join(root, 'calls.jsonl'), JSON.stringify(args[0] === 'upload' && args.includes('--sha256') ? args : args.map((a) => (a.length > 60 ? a.slice(0, 24) + '...' : a))) + '\n');
   const mode = fs.existsSync(path.join(root, 'mode.txt')) ? fs.readFileSync(path.join(root, 'mode.txt'), 'utf8').trim() : 'ok';
   if (args[0] === 'upload') return emit(JSON.stringify({ route: 'krea', assetUrl: 'https://app-uploads.krea.ai/test/' + path.basename(args[2]) }));
   const finish = args.includes('--finish');
@@ -604,6 +604,32 @@ class KeeperJobTest(Fixture):
 
 
 class JobTest(Fixture):
+    def test_blocking_reference_is_local_ordered_and_bound(self):
+        import pathlib
+        path = pathlib.Path(self.root)/'plates'/'setup.png'
+        self.assertEqual(script('blocking.py',path,'--start','25','65','--end','65','60')[0],0)
+        self.assertEqual(self.calls(),[])
+        self.manifest['scenes'][0]['references'].append('blocking:plates/setup.png')
+        self.write('prompts/01_mara.txt', SCENE.replace('@Image2 = kitchen.png','@Image2 = kitchen.png · @Image3 = setup.png').replace('Exactly one person','@Image3 — blocking reference: movement left to right only.\nExactly one person'))
+        self.save()
+        status, text=script('scene_job.py','--dshproxy',self.proxy,'upload','--film',self.film)
+        self.assertNotEqual(status,0,'whole-film guide upload must refuse'); self.assertIn('--scene',text); self.assertEqual(self.calls(),[])
+        status, text=self.job('upload'); self.assertEqual(status,0,text)
+        self.assertEqual(len(self.calls('upload')),3,'the guide must be the third uploaded reference')
+        for args in [('quote','--draft'),('approve','--take','1','--by','owner approved this take')]:
+            status, text=self.job(*args); self.assertEqual(status,0,text)
+        import hashlib
+        self.assertEqual(self.calls('upload')[-1][-2:], ['--sha256',hashlib.sha256(path.read_bytes()).hexdigest()])
+        refs=self.calls('quote')[0]; self.assertEqual(refs.count('--reference'),3)
+        self.assertIn('setup.png',refs[[i for i,x in enumerate(refs) if x=='--reference'][-1]+1])
+        approved=path.read_bytes(); image(str(path),'640x360')
+        self.assertNotEqual(path.read_bytes(),approved)
+        self.assertNotEqual(self.job('submit','--take','1')[0],0); self.assertEqual(self.calls('submit'),[])
+        path.write_bytes(approved)
+        status, text=self.job('submit','--take','1'); self.assertEqual(status,0,text)
+        extract=lambda row:[row[i+1] for i,v in enumerate(row) if v=='--reference']
+        self.assertEqual(extract(self.calls('submit')[0]),extract(refs))
+
     def test_nothing_is_uploaded_or_quoted_before_its_gates_pass(self):
         self.manifest["approvals"]["plates"] = ""
         self.save()
@@ -746,6 +772,34 @@ class JobTest(Fixture):
 
 
 class ReviewTest(Fixture):
+    def test_dropout_audit_failure_remains_visible(self):
+        import pathlib, review_clip
+        from unittest.mock import patch
+        clip = pathlib.Path(self.root)/'plain.mp4'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=white:s=128x72:r=25:d=1',clip],check=True)
+        runner = subprocess.run
+        for error, label in [(subprocess.TimeoutExpired('ffmpeg',900),'timed out'),
+                             (subprocess.CalledProcessError(1,'ffmpeg'),'decode failed')]:
+            def run(args,*a,**kw):
+                if 'blackframe=amount=98:threshold=32' in args: raise error
+                return runner(args,*a,**kw)
+            with self.subTest(label=label), patch('subprocess.run',side_effect=run):
+                self.assertEqual(review_clip.main([str(clip),'--out',self.root,'--no-transcript']),0)
+                data=json.loads((clip.parent/'measures.json').read_text(encoding='utf8'))
+                self.assertIsNone(data['near_black_frames'])
+                self.assertIn(label,data['dropout_audit_error'])
+                self.assertIn('inspect the full picture', (clip.parent/'review.md').read_text(encoding='utf8'))
+
+    def test_single_frame_black_dropout(self):
+        clip = os.path.join(self.root, 'blink.mp4')
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=white:s=128x72:r=25:d=1',
+                        '-vf',"drawbox=color=black:t=fill:enable='eq(n,7)'",clip],check=True)
+        status, output = script('review_clip.py',clip,'--out',self.root,'--no-transcript')
+        self.assertEqual(status,0,output)
+        with open(os.path.join(self.root,'measures.json'),encoding='utf8') as f: data=json.load(f)
+        self.assertIsNone(data['dropout_audit_error'])
+        self.assertEqual(data.get('near_black_frames'), [{'frame':7,'seconds':.28,'percent':100}], 'the one-frame dropout must be located exactly')
+
     def test_a_review_measures_the_clip_and_counts_as_done_only_when_answered(self):
         clip = os.path.join(self.root, "clip.mp4")
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=4", "-f", "lavfi", "-i", "color=c=white:s=640x360:r=24:d=4",
@@ -867,6 +921,21 @@ Guest: "Close that side door." "Walk down those stairs."
             self.assertIs(measures['transcript']['ok'], ok)
             if not ok:
                 self.assertIn('No transcript: invalid-output.', md)
+
+    def test_digit_letter_boundaries_and_word_clock(self):
+        for words, times, ok in [(['Use','12mm'], [0,.2], True), (['Use','13mm'], [0,.2], False),
+                                 (['Use','12mm'], [.5,.2], False), (['Use','12mm'], [0,2], False)]:
+            record = {'ok':True,'engine':'stub','segments':[{'start':0,'end':1,'text':'Use 12 mm',
+                      'words':[{'text':w,'t':t} for w,t in zip(words,times)]}]}
+            measures, _ = self.review(f'print({json.dumps(record)!r})')
+            self.assertIs(measures['transcript']['ok'], ok, f'word clock and content: {words} at {times}')
+
+    def test_first_segment_centisecond_preroll_rounding(self):
+        # transcribe.cjs: sample 5040 / 16000 = .315 -> .32; sample 240 -> .01.
+        for start,t,expected in [(.32,.01,True),(.33,.01,False)]:
+            record = {'ok':True,'engine':'stub','segments':[dict(start=start,end=.6,text='Go',words=[dict(t=t,text='Go')])]}
+            measures,_=self.review(f'print({json.dumps(record)!r})')
+            self.assertIs(measures['transcript']['ok'],expected,'honor the independently rounded preroll')
 
     def test_one_word_serves_only_one_line(self):
         flags, md = self.heard('DIALOGUE\nA: "Yes."\nB: "Yes."', (0, 'Yes'))

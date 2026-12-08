@@ -20,6 +20,10 @@ One scene file makes one take of 4 to 30 seconds with its own cuts. Start from `
 
 A scene with one continuous shot uses `THE TAKE · 0.0–N s · ...` in place of the segments.
 
+For uncertain geography start with a short, single 4–6 s setup: one camera, one physical change. Split a reverse or second action into its own approved setup rather than asking one take to solve both. Describe a literal hold: left palm under the bowl, thumb on the rim, bowl stays level through the cut. Give relief a visible consequence: fingers release the rim and the shoulders drop on an exhale. For the next character choose another reaction (a measured nod, then a step forward), not the same smile repeated.
+
+**Local blocking sketch, optional.** From the skill directory run `python scripts/blocking.py FILM/plates/setup.png --camera 50 85 --start 25 65 --end 65 60`. Percent coordinates are overhead, origin at top left; the cone points at the filled starting mark, the hollow mark is the destination. Inspect locally. It is not a location or lighting plate. To use it, append `blocking:plates/setup.png` to that scene’s ordered `references`, declare the corresponding `@ImageN` in the header and write `@ImageN — blocking reference: take only the camera side and travel direction.` Use `scene_job.py` so gates and take records cover the reference. Review the changed creative, plates and prompts; show the exact PNG and ask before `upload --scene ID`. Quoting or approving a sketch is not upload permission. Without consent leave it local and omit its binding before approving the scene. The script only draws; it never uploads.
+
 ## Time
 
 - **Segments run from 0.0 to a whole number of seconds with no gap.** The linter checks.

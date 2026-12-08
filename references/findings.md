@@ -87,7 +87,11 @@ Finding: <new F-number, or which F or T it confirms or contradicts>
 
 ### Motion / captions timed to speech — 2026-12-07
 
-Krea counts a text arrival's start from the layer's in point, not the start of its scene. Use zero to start the arrival when the caption comes on. Krea advises about 0.6 seconds plus 0.3 seconds per word for reading. In the first film with captions timed to speech, 11 of 13 were on screen for less time than that. The script writes overlay fade keys in scene time; whether Krea counts them from the layer's start like text arrivals is unverified, so check the fade of a mid-scene overlay on the contact sheet.
+Krea counts a text arrival's start from the layer's in point, not the start of its scene. Use zero to start the arrival when the caption comes on. Krea advises about 0.6 seconds plus 0.3 seconds per word for reading. In the first film with captions timed to speech, 11 of 13 were on screen for less time than that. Do not transfer that text-arrival rule to opacity keyframes.
+
+### Motion / opacity on an overlay with a nonzero in point — 2026-12-08
+
+Two white shape layers both entered a black scene at 1 s. The left opacity keys ran 1→1.5 s, the right 0→0.5 s. On the provider’s 16-frame contact sheet, left/right brightness was 64/255 at 1.125 s and 191/255 at 1.375 s; the fixed white control stayed 255. Scene-relative timing predicted both ramps across all samples to within 0.25 of a luma level. Layer-relative timing was wrong by as much as 255. Keep the existing scene-relative `anim.opacity` keys; do not subtract the layer in point. This was a shapes-only preview, not a direct test of image-layer sampling or an MP4 export.
 
 ### Voice reference / one draft — 2026-12-07
 

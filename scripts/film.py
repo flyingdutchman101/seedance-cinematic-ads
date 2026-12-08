@@ -134,6 +134,15 @@ class Film:
     def look_file(self, scene: dict) -> str | None:
         return self.file(scene.get("look") or self.data.get("look"))
 
+    def blocking_file(self, name):
+        path = self.file(name)
+        if (path and ':' not in name and path.lower().endswith('.png') and os.path.isfile(path)
+                and os.path.normcase(os.path.realpath(path)) == os.path.normcase(path)
+                and os.path.getsize(path) <= 20_000_000):
+            with open(path,'rb') as f:
+                if f.read(8) == b'\x89PNG\r\n\x1a\n': return path
+        return None
+
     def reference_files(self, scene: dict) -> list[tuple[str, str | None]]:
         """(label, file) for each reference of a scene, in the order they are sent."""
         out = []
@@ -145,6 +154,8 @@ class Film:
             elif kind == "location":
                 found = self.location(ident)
                 out.append((ref, self.file(found.get("plate")) if found else None))
+            elif kind == 'blocking':
+                out.append((ref,self.blocking_file(ident)))
             else:
                 out.append((ref, None))
         return out
@@ -318,6 +329,11 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             out["creative"].append(f'{sid}: "references" must be a list such as ["character:<id>", "location:<id>"]')
         for ref in refs_of(s):
             kind, _, ident = ref.partition(":")
+            if kind == 'blocking':
+                path = film.blocking_file(ident)
+                if not path or not os.path.isfile(path) or not image_size(path):
+                    out['plates'].append(f'{sid}: {ident!r} is not a usable blocking reference. Choose a readable .png (PNG bytes, at most 20 MB) at a film-relative path, without symlinks, junctions or a drive prefix.')
+                continue
             if (film.character(ident) if kind == "character" else film.location(ident) if kind == "location" else None) is None:
                 out["creative"].append(f"{sid}: the reference {ref!r} is not in the manifest")
 
@@ -433,7 +449,10 @@ def problems(film: Film, scene_id: str | None = None) -> dict[str, list[str]]:
             kind, _, ident = ref.partition(":")
             found = film.character(ident) if kind == "character" else film.location(ident) if kind == "location" else None
             line = lines.get(number, "")
-            if found is None:
+            if kind == 'blocking':
+                if 'blocking reference' not in line.casefold():
+                    out['prompts'].append(f'{sid}: identify @Image{number} as a blocking reference')
+            elif found is None:
                 out["prompts"].append(f"{sid}: the reference {ref!r} is not in the manifest")
             elif kind == "character":
                 for detail in strings(found.get("identifying_details")):
@@ -490,6 +509,12 @@ def gate_covers(film: Film, gate: str) -> tuple[dict, list[str]]:
     elif gate == "plates":
         fields = {"locations": pick("locations", ("id", "plate", "light", "plate_matches_light", "light_exception")), "no_plates_reason": data.get("no_plates_reason")}
         files = [loc.get("plate") for loc in objects(data, "locations")]
+        for scene in objects(data,'scenes'):
+            for ref in refs_of(scene):
+                kind, _, name = ref.partition(':')
+                if kind == 'blocking':
+                    fields.setdefault('blocking',[]).append([scene.get('id'),name])
+                    if film.blocking_file(name): files.append(name)
     elif gate == "prompts":
         fields = {"look": data.get("look"), "scenes": pick("scenes", ("id", "prompt", "look", "references"))}
         files = [data.get("look")] + [p for s in objects(data, "scenes") for p in (s.get("prompt"), s.get("look"))]

@@ -20,6 +20,8 @@ Target length: · Cut-downs:
 
 Room tone under every scene. One sound per event that has a cause on screen. Music under speech by 18 to 20 dB. Master -14 LUFS, -1.5 dB true peak.
 
+Cue: visible story turn at ___ frame / ___ s; source beat ___ s; pickup ___ s; entry ___ s. Duck from ___ to ___; dialogue handles ___. Encoded integrated LUFS ___; true peak ___ dBTP; heard by ___ on ___.
+
 ## Before export
 
 - [ ] Exact length; no black frames; no stray generated text

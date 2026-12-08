@@ -14,7 +14,11 @@ process.stdin.on('end', async () => {
   try {
     const { root, args } = JSON.parse(input);
     if (typeof root !== 'string' || !Array.isArray(args) || !args.every((a) => typeof a === 'string')) throw new Error('bad request');
-    const { run } = require(path.join(root, 'src', 'video', 'command.js'));
+    const { run, capabilities } = require(path.join(root, 'src', 'video', 'command.js'));
+    if (args[0] === 'motion' && ['pin','export'].includes(args[1]) &&
+        (!Array.isArray(capabilities) || !capabilities.includes('motion-saved-version'))) {
+      throw Object.assign(new Error('No immutable Motion version support. Nothing sent.'), {code:'KREA_REFUSED'});
+    }
     let printed = '';
     await run(args, (text) => { printed += text; });
     reply = { ok: true, data: JSON.parse(printed) };

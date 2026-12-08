@@ -28,6 +28,8 @@ Design for what the model can hold:
 - **A person appears in as few scenes as the story allows.** A sheet alone did not hold a face across seven drafts (F30). Where a person must return, plan the return in the same generated scene as two segments.
 - **Nothing readable is filmed.** Plan every word, number and screen as an overlay, and say in the scene row what the edit adds.
 
+Before building assets, put two materially different looks beside the same beat: for example a distant, cool locked wide with long pauses versus close warm side-light with abrupt cuts. Show a local swatch or owned still for each; state lens distance, light side, palette, rhythm and what each does to sympathy. Record the chosen look and why in the creative approval. A look choice is not permission to generate samples.
+
 ## 3. Scenes and segments
 
 A scene is one generation: 4 to 30 whole seconds, one location, one lighting state. Ten seconds has held a question, an answer and a reaction with two cuts (F21).

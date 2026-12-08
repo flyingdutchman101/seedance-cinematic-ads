@@ -296,6 +296,38 @@ def require_timing_acceptance(advice, accepted, by):
         raise Stop("The user's words must say that they accept the caption timing; include the word 'caption' in --by.")
 
 
+def saved_version(receipt, rec):
+    if not (isinstance(receipt,dict) and receipt.get('project') == rec['project'] and
+            type(receipt.get('revision')) is int and receipt['revision'] == rec['revision'] and
+            type(receipt.get('version')) is int and receipt['version'] > 0):
+        raise Stop('No verified saved version for this inspected revision. Do not export latest. Use the local render instead.')
+    return receipt['version']
+
+
+def pin(edit, root, by):
+    store, rec = current_project(edit)
+    checked = rec.get('checked',{})
+    if not (checked.get('clean') is True and checked.get('revision') == rec['revision']):
+        raise Stop('Run check and inspect the clean sheet before requesting a saved version.')
+    if len(set(by.casefold().split())) < 4: raise Stop('Record the user’s words approving this save.')
+    if rec.get('pinned'):
+        print(f"Already saved as version {saved_version(rec['pinned'], rec)}. Nothing sent.")
+        return
+    if rec.get('pin_started'): raise Stop('Previous save unconfirmed. Inspect version history; do not retry automatically.')
+    rec['pin_started'] = dict(by=by, at=jobs.now()); save(store,rec)
+    reply = jobs.bridge(root,['motion','pin','krea',rec['project'],'--revision',str(rec['revision'])])
+    if isinstance(reply,dict) and reply.get('ok') is False and reply.get('code') in jobs.NOT_SENT:
+        rec.setdefault('pin_refusals',[]).append(dict(rec.pop('pin_started'),code=reply['code']))
+        save(store,rec)
+        raise Stop('Save not sent. Resolve the refusal, then ask before running pin again.')
+    if not isinstance(reply,dict) or reply.get('ok') is not True:
+        raise Stop('Save outcome unknown. Inspect version history; do not retry automatically.')
+    receipt = reply.get('data')
+    version = saved_version(receipt,rec)
+    rec['pinned'] = {k:receipt[k] for k in ('project','revision','version')}; save(store,rec)
+    print(f"Inspected revision {rec['revision']} saved as version {version}. Ask separately before the unquoted export.")
+
+
 def export(edit, root, args):
     store, rec = current_project(edit)
     checked = rec.get('checked',{})
@@ -315,6 +347,7 @@ def export(edit, root, args):
     prior = (x for p in [rec, *rec.get('history', [])] for x in p.get('exports', []))
     if any(' '.join(x['by'].split()).casefold() == by.casefold() for x in prior):
         raise Stop('Ask for new words before another export of this film.')
+    version = saved_version(rec.get('pinned'),rec)
     before = balance(root)
     result = lint(root,rec['project'])
     require_created_revision(result['revision'], rec)
@@ -322,7 +355,7 @@ def export(edit, root, args):
     if blocking:
         raise Stop('The latest lint has a warning or error. Resolve it and run check again.')
     require_timing_acceptance(live_advice, args.accept_caption_timing, by)
-    row = dict(outcome='unknown', revision=result['revision'], project=rec['project'], at=jobs.now(), size=args.size, by=by, before=before)
+    row = dict(outcome='unknown', version=version, revision=result['revision'], project=rec['project'], at=jobs.now(), size=args.size, by=by, before=before)
     if live_advice or recorded_advice:
         row['accepted_caption_timing'] = live_advice
         row['recorded_caption_timing'] = recorded_advice
@@ -333,8 +366,8 @@ def export(edit, root, args):
             print(f"Caption timing was accepted against Krea's advice: {earlier} in the check, {latest} in the read just before the send.")
     exports.append(row)
     save(store,rec)  # Under the exclusive lock: a crash here closes this attempt rather than resending.
-    print(f'An export cannot be quoted. Nothing limits its cost except the balance ({before:g} units). The balance before is recorded and compared after. The export is not pinned to this revision; someone editing the project now could change the exported picture.',flush=True)
-    reply = jobs.bridge(root,['motion','export','krea',rec['project'],'--size',args.size,'--confirm-charge'],timeout=240)
+    print(f'An export cannot be quoted. Nothing limits its cost except the balance ({before:g} units). The balance before is recorded and compared after. Exporting inspected revision {result["revision"]}, saved version {version}.',flush=True)
+    reply = jobs.bridge(root,['motion','export','krea',rec['project'],'--version',str(version),'--size',args.size,'--confirm-charge'],timeout=240)
     if isinstance(reply,dict) and reply.get('ok') is False and reply.get('code') in jobs.NOT_SENT:
         row.update(outcome='not sent',code=reply['code']); save(store,rec)
         raise Stop('The export was not sent. Check the refusal and the request before trying again.')
@@ -425,10 +458,11 @@ def collect(edit, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    for cmd in ('upload','build','create','check','export','collect'):
+    for cmd in ('upload','build','create','check','pin','export','collect'):
         p = sub.add_parser(cmd)
         p.add_argument('file', type=Path)
         p.add_argument('--dshproxy')
+        if cmd == 'pin': p.add_argument('--by', required=True)
         if cmd == 'create': p.add_argument('--again', action='store_true')
         if cmd == 'export':
             p.add_argument('--size', required=True, choices=('480p','720p','1080p','4k'))
@@ -455,6 +489,7 @@ def main():
                     assets(edit, root)
                     print('Pictures uploaded. Run build next.')
                 elif args.command == 'create': create(edit, root, args.again)
+                elif args.command == 'pin': pin(edit, root, args.by)
                 elif args.command == 'check': check(edit, root)
                 elif args.command == 'export': export(edit, root, args)
                 else: collect(edit, root)

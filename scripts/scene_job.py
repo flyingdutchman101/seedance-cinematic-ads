@@ -331,6 +331,8 @@ def fingerprint(body: str, references: list[tuple[str, str] | AudioRef], setting
 
 def cmd_upload(args) -> int:
     movie, scene = load(args)
+    if scene is None and any(ref.startswith('blocking:') for item in gates.objects(movie.data,'scenes') for ref in gates.refs_of(item)):
+        raise Stop('Nothing uploaded: name the scene with --scene ID and obtain consent for its ordered references, including the blocking sketch.')
     blocked = gates.first_blocked(movie, "plates", scene["id"] if scene else None)
     if blocked:
         raise Stop(f"Nothing uploaded: {blocked}")
@@ -353,7 +355,7 @@ def cmd_upload(args) -> int:
                 else:
                     print(f"already uploaded: {os.path.basename(path)}")
                     continue
-            proof = ['--sha256', digest] if (label, path) in audio else []
+            proof = ['--sha256', digest] if (label, path) in audio or label.startswith('blocking:') else []
             answer = bridge(root, ["upload", ROUTE, os.path.abspath(path), *proof])
             if not answer.get("ok"):
                 raise Stop(f"Upload of {os.path.basename(path)} was refused ({answer.get('code')}): {answer.get('message')}")

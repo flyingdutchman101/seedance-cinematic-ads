@@ -247,6 +247,16 @@ class EditTest(unittest.TestCase):
         samples = array.array('f',raw)
         return math.sqrt(sum(x*x for x in samples)/len(samples))
 
+    def test_clip_gain_and_pickup(self):
+        self.edit['video'] = [dict(clip='one.mp4', **{'in':0,'out':1}, gain=g) for g in (1, .25, 0)]
+        ff('-f','lavfi','-i','sine=f=800:d=0.15','-af','adelay=350,apad=whole_dur=1',self.root/'pickup.wav')
+        self.edit['audio']['music'] = [dict(file='pickup.wav',gain=1,source_in=.25,at=2.2)]
+        path = self.render('alignment')
+        self.assertAlmostEqual(self.rms(path,1.3)/self.rms(path,.3), .25, delta=.025, msg='decoded clip gain ratio must be one quarter')
+        self.assertLess(self.rms(path,2.1,.08), .0005)
+        self.assertLess(self.rms(path,2.21,.06), .0005)
+        self.assertGreater(self.rms(path,2.32,.08), .01,'the retained pickup must land at the story turn')
+
     def test_mix_and_loudness(self):
         self.edit['video'] = [{'clip':'one.mp4','in':0,'out':3}]
         outputs = []

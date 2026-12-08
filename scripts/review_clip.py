@@ -85,6 +85,15 @@ def cuts(clip: str, threshold: float = 0.3) -> list[float]:
     return [round(v, 2) for v in numbers(text, r"pts_time:([\d.]+)")]
 
 
+def near_black_frames(clip):
+    # Inspect the full raster on every decoded frame, not contact-sheet thumbnails.
+    result = subprocess.run(['ffmpeg','-nostdin','-hide_banner','-nostats','-xerror','-i',clip,
+                             '-map','0:v:0','-vf','blackframe=amount=98:threshold=32','-f','null','-'],
+                            capture_output=True, check=True, timeout=900)
+    return [{'frame':int(n), 'seconds':float(t), 'percent':int(p)} for n,p,t in
+            re.findall(r'frame:(\d+) pblack:(\d+) pts:-?\d+ t:([-\d.]+)',result.stderr.decode(errors='replace'))]
+
+
 def motion(clip: str, fps: float) -> list[float]:
     """Median frame-to-frame difference for each second (0 to 255, on a small grey copy)."""
     text = run(["ffmpeg", "-hide_banner", "-nostats", "-i", clip, "-vf", "scale=320:-2,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-an", "-f", "null", "-"])
@@ -131,6 +140,15 @@ def read_transcript(raw: bytes) -> dict:
     def time(value):
         return type(value) in (float, int) and 0 <= value <= sys.float_info.max
 
+    def within_segment(t, segment, first):
+        start = segment['start']
+        if t > segment['end']: return False
+        if t >= start: return True
+        if not first: return False
+        # First segment includes up to .3 s of preceding samples. Both timestamps
+        # are independently printed to centiseconds: .315 and .015 can become .32 and .01.
+        return start-t <= .3 or (t == round(t,2) and start == round(start,2) and round(start-t,2) <= .31)
+
     lines = raw.decode("utf-8").splitlines()
     if not lines:
         return unavailable("empty-output")
@@ -146,7 +164,9 @@ def read_transcript(raw: bytes) -> dict:
                 text(s.get("text")) and isinstance(s.get("words"), list) and all(
                     isinstance(w, dict) and time(w.get("t")) and text(w.get("text")) for w in s["words"])
                 and spoken_tokens(' '.join(w['text'] for w in s['words'])) == spoken_tokens(s['text'])
-                for s in segments)):
+                and all(a['t'] <= b['t'] for a,b in zip(s['words'],s['words'][1:]))
+                and all(within_segment(w['t'],s,i == 0) for w in s['words'])
+                for i,s in enumerate(segments)) and all(a['end'] <= b['start'] for a,b in zip(segments,segments[1:]))):
             return data
     return unavailable("invalid-output")
 
@@ -193,6 +213,8 @@ def compound(tens, units):
 
 def normalised(words):
     """(normalised token, original text, first word time, source word count)."""
+    # The recognizer can omit a space beside a digit in either representation.
+    words = [(piece,t) for word,t in words for piece in re.split(r'(?<=\d)(?=[^\W\d_])|(?<=[^\W\d_])(?=\d)',word)]
     clean = [re.sub(r'[^\w-]', '', w.lower()) for w, _ in words]
     i = 0
     while i < len(words):
@@ -384,7 +406,19 @@ def main(argv: list[str]) -> int:
 
     moving, look, audio = motion(args.clip, facts["fps"] or 24), picture(args.clip), sound(args.clip) if facts["audio_codec"] else None
 
+    audit_error = None
+    dropouts = None
+    try:
+        dropouts = near_black_frames(args.clip)
+    except subprocess.TimeoutExpired:
+        audit_error = 'full-frame scan timed out'
+    except (OSError,subprocess.CalledProcessError):
+        audit_error = 'full-frame decode failed'
     flags = []
+    if audit_error:
+        flags.append(f'Dropout audit unavailable: {audit_error}. Check the source and FFmpeg, rerun in a fresh review folder, or inspect the full picture frame by frame before keeping it.')
+    if dropouts:
+        flags.append(f"{len(dropouts)} near-black frames; first at {dropouts[0]['seconds']:g} s. Check every flagged frame for intentional darkness or picture dropout.")
     if asked_seconds is not None and abs(seconds - asked_seconds) > 0.25:
         flags.append(f"length: {seconds:g} s delivered, {asked_seconds:g} s asked")
     if args.prompt:
@@ -409,7 +443,7 @@ def main(argv: list[str]) -> int:
     heard = transcript(args.clip, args.no_transcript, audio is not None)
     heard_lines = compare_speech(heard, text if args.prompt else None, flags)
     measures = {"sha256": clip_sha256(args.clip), "transcript": heard, "clip": os.path.basename(args.clip), "facts": facts, "asked": {"seconds": asked_seconds, "cuts": asked_cuts},
-                "cuts": found_cuts, "motion_per_second": moving, "picture": look, "sound": audio, "brightness": grids, "flags": flags}
+                "cuts": found_cuts, "near_black_frames": dropouts, "dropout_audit_error": audit_error, "motion_per_second": moving, "picture": look, "sound": audio, "brightness": grids, "flags": flags}
     with open(os.path.join(args.out, "measures.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(measures, handle, indent=1)
 

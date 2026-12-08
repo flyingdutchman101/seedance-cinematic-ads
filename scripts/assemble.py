@@ -108,7 +108,8 @@ class Edit:
         if not d['video']: raise Stop('video: add at least one clip or card.')
         for seg,label in entries(d,'video','edit'):
             is_clip = isinstance(seg,dict) and 'clip' in seg
-            fields(seg,'clip in out' if is_clip else 'card seconds','',label)
+            fields(seg,'clip in out' if is_clip else 'card seconds','gain' if is_clip else '',label)
+            if 'gain' in seg: number(seg,'gain',label,minimum=0)
             name = seg['clip' if is_clip else 'card']
             info = self.source(name,label)
             if is_clip:
@@ -156,11 +157,13 @@ class Edit:
         for kind in ('music','extra'):
             for item,label in entries(audio,kind,'audio'):
                 music = kind=='music'
-                fields(item,'file gain' if music else 'file gain at','loud' if music else '',label)
+                fields(item,'file gain' if music else 'file gain at','loud at source_in' if music else '',label)
                 number(item,'gain',label,minimum=0)
                 info = self.source(item['file'],label)
                 if not stream(info,'audio'): raise Stop(f'{label}: choose a file with sound.')
-                at = 0 if music else number(item,'at',label)
+                at = number(item,'at',label) if 'at' in item else 0
+                if 'source_in' in item and number(item,'source_in',label,minimum=0) >= float(info['format']['duration']):
+                    raise Stop(f'{label}: choose a source_in before the end of the music file.')
                 end = self.length if music else at+float(info['format']['duration'])
                 window(at,end,self.length,label)
                 self.notes.append(f"{kind} {item['file']}: {at:g} to {end:g}")
@@ -275,7 +278,7 @@ def mix_sound(edit,tmp):
         dur = b-a
         if 'clip' in seg and stream(edit.media[name],'audio'):
             j = g.input(name)
-            src = f'[{j}:a:0]atrim=start={a}:end={b},asetpts=PTS-STARTPTS'
+            src = f"[{j}:a:0]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,volume={seg.get('gain',1)}"
         else:
             src = 'anullsrc=r=48000:cl=stereo'
         g.filters.append(f'{src},aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={dur},'
@@ -291,7 +294,10 @@ def mix_sound(edit,tmp):
             weight = f"clip(min(t-{win['from']},{win['to']}-t)/{ramp},0,1)"
             gain += f"+({win['gain']}-{music['gain']})*{weight}"
         label = f'[bed{j}]'
-        g.filters.append(f"[{j}:a:0]asetpts=PTS-STARTPTS,atrim=duration={edit.length},aresample=48000,asetnsamples=n=48:p=0,volume='{gain}':eval=frame{label}")
+        offset = music.get('source_in',0)
+        delay = round(music.get('at',0)*48000)
+        g.filters.append(f"[{j}:a:0]asetpts=PTS-STARTPTS,atrim=start={offset},asetpts=PTS-STARTPTS,aresample=48000,"
+                         f"adelay={delay}S:all=1,asetpts=N/SR/TB,atrim=duration={edit.length},asetnsamples=n=48:p=0,volume='{gain}':eval=frame{label}")
         stems.append(label)
     for extra in audio.get('extra',[]):
         j = g.input(extra['file'])
@@ -445,7 +451,7 @@ def finish_sound(tmp,source,target,adjust_loudness,*,audio_only=False):
 
 def has_sound(edit):
     audio = edit.data['audio']
-    active = (audio['clips'] and any('clip' in s and stream(edit.media[s['clip']],'audio') for s in edit.data['video']))
+    active = (audio['clips'] and any('clip' in s and s.get('gain',1) and stream(edit.media[s['clip']],'audio') for s in edit.data['video']))
     active = active or any(m['gain'] or any(w['gain'] for w in m.get('loud',[])) for m in audio.get('music',[]))
     return bool(active or any(e['gain'] for e in audio.get('extra',[])))
 

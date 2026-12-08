@@ -26,7 +26,32 @@ R, A = "review_clip.py", "assemble.py"
 I = 'image_job.py'
 T = 'motion.py'
 V = 'voice_reference.py'
+CINE_CASE = {
+    'X01':'TranscriptReviewTest.test_digit_letter_boundaries_and_word_clock',
+    'X02':'EditTest.test_clip_gain_and_pickup', 'X03':'EditTest.test_clip_gain_and_pickup',
+    'X04':'MotionTest.test_export', 'X05':'ReviewTest.test_single_frame_black_dropout',
+    'X06':'JobTest.test_blocking_reference_is_local_ordered_and_bound',
+    'X07':'MotionTest.test_pin_retry_only_after_known_refusal',
+    'X08':'JobTest.test_blocking_reference_is_local_ordered_and_bound',
+    'X09':'TranscriptReviewTest.test_first_segment_centisecond_preroll_rounding',
+}
+# Match the failure message printed by the intended assertion, not a harness error or
+# another assertion in the same multi-step test. These are human-readable diagnostics.
+CINE_ASSERT = dict(X01="word clock and content: ['Use', '12mm'] at [0.5, 0.2]",
+    X02='decoded clip gain ratio must be one quarter', X03='the retained pickup must land at the story turn',
+    X04='export must use the saved version number', X05='the one-frame dropout must be located exactly',
+    X06='the guide must be the third uploaded reference', X07='a known refusal must release the save claim',
+    X08='whole-film guide upload must refuse', X09='honor the independently rounded preroll')
 M = [
+ ('X01 ignore backwards word clock', R, "all(a['t'] <= b['t'] for a,b in zip(s['words'],s['words'][1:]))",'True'),
+ ('X02 discard clip gain', A,"volume={seg.get('gain',1)}",'volume=1'),
+ ('X03 skip source pickup', A,"offset = music.get('source_in',0)",'offset = 0'),
+ ('X04 send working revision as version', T,"'--version',str(version)","'--version',str(result['revision'])"),
+ ('X05 miss one-frame dropout', R, 'blackframe=amount=98:threshold=32','fps=4,blackframe=amount=98:threshold=32'),
+ ('X06 omit guide from scene', G,'out.append((ref,self.blocking_file(ident)))','pass'),
+ ('X07 leave known refusal locked',T,"dict(rec.pop('pin_started'),code=reply['code'])","dict(rec['pin_started'],code=reply['code'])"),
+ ('X08 allow whole-film guide upload',J,"if scene is None and any(ref.startswith('blocking:')","if False and any(ref.startswith('blocking:')"),
+ ('X09 discard rounded preroll',R,'round(start-t,2) <= .31','round(start-t,2) <= .30'),
  # ---- voice references: local media, approval and the actual scene command ----
  ('V01 allow short reference', V, '2 <= duration <= 30','0 <= duration <= 30'),
  ('V02 allow long reference', V, '2 <= duration <= 30','2 <= duration <= 60'),
@@ -43,7 +68,7 @@ M = [
  ('V13 omit voice bytes from sheets approval', G, '                    files.append(name)', '                    pass'),
  ('V14 allow four voices', J, 'if len(found) > 3:', 'if len(found) > 4:'),
  ('V15 ignore total voice duration', J, 'if total > 30:', 'if False:'),
- ('V16 omit voice upload hash', J, "['--sha256', digest] if (label, path) in audio else []", '[]'),
+ ('V16 omit voice upload hash', J, "if (label, path) in audio or label.startswith('blocking:') else []", "if label.startswith('blocking:') else []"),
  ('V17 reverse audio order', J, 'for ident, path in voice_files(movie, scene):', 'for ident, path in reversed(voice_files(movie, scene)):'),
  ('V18 omit voice URL from approval', J, 'list(r) for r in references', "([r.digest, r.character] if isinstance(r, AudioRef) else list(r)) for r in references"),
  ('V19 omit voice bytes from approval', J, 'list(r) for r in references', "([r.url, r.character] if isinstance(r, AudioRef) else list(r)) for r in references"),
@@ -421,13 +446,19 @@ MOTION_FIRST = {f'M{number:02}': 'MotionTest.test_'+case for case, numbers in {
 }.items() for number in numbers}
 
 
-def run_tests(copy: str, *cases: str, suite='test_scene_pipeline.py') -> tuple[bool, str]:
+def run_tests(copy: str, *cases: str, suite='test_scene_pipeline.py', expected_assert=None) -> tuple[bool, str]:
     """(all passed, the first failing test) for one suite in a disposable copy."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     done = subprocess.run([sys.executable, os.path.join(copy, "scripts", suite), "-f", *cases],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     failed = [line.split(" ")[1] for line in done.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
     first = failed[0] if failed else ''
+    if expected_assert and done.returncode:
+        method = cases[0].split('.')[-1]
+        if (failed != [method] or f'FAIL: {method} (' not in done.stderr or
+                expected_assert not in done.stderr.partition('\nAssertionError:')[2]):
+            return False, 'unexpected failure (wrong test, crash or different assertion)'
+        return False, method
     if cases and suite == 'test_motion.py' and first:
         reason = next((line for line in done.stderr.splitlines() if line.startswith('AssertionError:')), '')
         if reason: first += ' ('+reason[:160]+')'
@@ -459,8 +490,8 @@ def main() -> int:
                 return 'test_voice_reference.py'
             return {A: 'test_assemble.py', I: 'test_image_job.py', T: 'test_motion.py'}.get(file, 'test_scene_pipeline.py')
 
-        for tests in sorted({suite(name, file) for name, file, _, _ in chosen}):
-            passed, failing = run_tests(first, suite=tests)
+        for tests, cases in sorted({(suite(name,file), (CINE_CASE[name[:3]],) if name[:3] in CINE_CASE else ()) for name,file,_,_ in chosen}):
+            passed, failing = run_tests(first, *cases, suite=tests)
             if not passed:
                 print(f"The tests fail before any change ({failing}); nothing to learn from mutants.")
                 return 1
@@ -479,7 +510,11 @@ def main() -> int:
                     with open(path, "w", encoding="utf-8", newline="\n") as handle:
                         handle.write(original.replace(find, replace))
                     first_case = MOTION_FIRST.get(name.split()[0]) if file == T else None
-                    if first_case:
+                    if name[:3] in CINE_CASE:
+                        passed, failing = run_tests(copy,CINE_CASE[name[:3]],suite=suite(name,file),expected_assert=CINE_ASSERT[name[:3]])
+                        if not passed and failing != CINE_CASE[name[:3]].split('.')[-1]:
+                            return name,'SETUP ERROR (expected behavioral test did not fail)'
+                    elif first_case:
                         passed, failing = run_tests(copy, first_case, suite=suite(name, file))
                         if not passed and '(AssertionError:' not in failing:
                             return name, f'SETUP ERROR (no assertion failure in {first_case})'
