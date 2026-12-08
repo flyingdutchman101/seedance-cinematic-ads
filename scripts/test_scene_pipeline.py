@@ -937,6 +937,16 @@ Guest: "Close that side door." "Walk down those stairs."
             measures,_=self.review(f'print({json.dumps(record)!r})')
             self.assertIs(measures['transcript']['ok'],expected,'honor the independently rounded preroll')
 
+    def test_preroll_does_not_allow_a_reversed_segment(self):
+        # The word precedes both possible ends and falls inside first-segment preroll.
+        # Moving only the end across the start must change the review verdict.
+        segment = dict(start=.32, text='Go', words=[dict(t=.28, text='Go')])
+        for end, accepted in [(.33, True), (.29, False)]:
+            record = dict(ok=True, engine='stub', segments=[dict(segment, end=end)])
+            with self.subTest(end=end):
+                measures, _ = self.review(f'print({json.dumps(record)!r})')
+                self.assertEqual(measures['transcript'], record if accepted else {'ok':False,'reason':'invalid-output'})
+
     def test_one_word_serves_only_one_line(self):
         flags, md = self.heard('DIALOGUE\nA: "Yes."\nB: "Yes."', (0, 'Yes'))
         self.assertIn('a: "Yes." — **heard**', md)
